@@ -146,7 +146,7 @@ FLAGS = {"distance_mi": "--distance", "time_h": "--time", "pace": "--pace", "gap
          "seg_max_m": "--seg-max", "workers": "--workers", "max_road_fraction": "--max-road-fraction",
          "min_loop_frac": "--min-loop-frac", "min_loop_mi": "--min-loop", "trailhead_roads_m": "--trailhead-roads",
          "extra_mi": "--extra", "budget_mi": "--budget", "end_trailheads": "--end-trailheads", "roads_only": "--roads-only",
-         "turn_penalty_ft": "--turn-penalty"}
+         "turn_penalty_ft": "--turn-penalty", "gain_target_ft": "--vert"}
 
 
 def _cli_message(err):
@@ -213,13 +213,16 @@ def main(argv=None):
     budget = p.add_mutually_exclusive_group(required=True)
     budget.add_argument("--distance", type=float, help="max route distance (miles, or km with --metric)")
     budget.add_argument("--time", type=_time_h, metavar="H:MM", help="max route time, with --pace or --gap")
+    budget.add_argument("--vert", type=float, metavar="GAIN",
+                        help="the route climbing at least GAIN (ft; m with --metric) with the least grade-adjusted "
+                             "distance (any shape and turnarounds every 100 m, unless --topology or --seg-max)")
     pace = p.add_mutually_exclusive_group()
     pace.add_argument("--pace", type=_clock, metavar="M:SS",
                       help="with --time: pace per mile, or per km with --metric (sets the distance)")
     pace.add_argument("--gap", type=_clock, metavar="M:SS",
                       help="with --time: grade-adjusted pace per mile (or km) (Strava GAP); climbs and steep descents "
                            "cost more")
-    p.add_argument("--topology", choices=core.TOPOLOGIES, help="route shape (default lollipop; any with --sicko)")
+    p.add_argument("--topology", choices=core.TOPOLOGIES, help="route shape (default lollipop; any with --sicko or --vert)")
     p.add_argument("--end", type=_latlon, action="append", metavar="LAT,LON",
                    help="lat,lon of a finish for point-to-point routes; repeatable")
     p.add_argument("--end-trailheads", action="store_true",
@@ -273,7 +276,7 @@ def main(argv=None):
     p.add_argument("--plot", help="also write a map + profile figure here (needs matplotlib)")
     _add_units(p)
     a = p.parse_args(_attach_negative(sys.argv[1:] if argv is None else argv))
-    a.topology = _or(a.topology, "any" if a.sicko else "lollipop")
+    a.topology = _or(a.topology, "any" if a.sicko or a.vert is not None else "lollipop")
     _line_buffered()
     u = _units_setting(a)
     if a.max_road_fraction is not None and (a.roads or a.roads_only):
@@ -302,10 +305,11 @@ def main(argv=None):
                        min_loop_frac=a.min_loop_frac,
                        max_sac=a.max_sac,
                        dem=a.dem, smooth_m=_or(a.smooth, 0.0 if a.sicko else 50.0),
-                       seg_max_m=_or(a.seg_max, 50.0 if a.sicko else 500.0), time_limit_s=a.time_limit,
+                       seg_max_m=_or(a.seg_max, 50.0 if a.sicko else 100.0 if a.vert is not None else 500.0),
+                       time_limit_s=a.time_limit,
                        workers=a.workers, verbose=a.verbose,
                        turn_penalty_ft=_or(u.to_ft(a.turn_penalty), 0.0 if a.sicko else TURN_PENALTY_FT),
-                       on_route=_live_map(a.live))
+                       on_route=_live_map(a.live), gain_target_ft=u.to_ft(a.vert))
     except OptionError as err:
         p.error(_cli_message(err))
     except VertmaxxerError as err:
@@ -313,6 +317,9 @@ def main(argv=None):
         raise SystemExit(str(err))
     _remember_units(a)
     _print_route(r, u, show_start=len(a.start) > 1)
+    if a.vert is not None and not a.gap:
+        back = f"; run in reverse, {u.dist(r.flat_mi(True)):.2f} {u.d}" if r.closed else ""
+        print(f"Grade-adjusted distance {u.dist(r.flat_mi()):.2f} {u.d}{back}")
     if a.gap:
         gap = u.per_mi(a.gap)
         back = f"; run in reverse, {_fmt(r.flat_mi(True) * gap / 60)}" if r.closed else ""

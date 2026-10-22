@@ -56,7 +56,7 @@ class LiveMap:
             np.bitwise_or.at(g, (d[:, 0] // 4, d[:, 1] // 2), _BITS[d[:, 0] % 4, d[:, 1] % 2])
         return g
 
-    def __call__(self, edges, m, gain, bound, elapsed, start=None, final=False):
+    def __call__(self, edges, m, gain, bound, elapsed, start=None, final=False, status=None):
         now = time.time()
         if not final and now - self.drawn < self.every:
             return
@@ -70,7 +70,8 @@ class LiveMap:
                 r, c = self._dot([e["lon"][i] * self.lat0, e["lat"][i]])
                 here = (int(r[0]) // 4, int(c[0]) // 2)
                 break
-        lines = [f"{elapsed:6.1f} s  gain {show_z(gain)}  bound {show_z(bound)}{'  (final)' if final else ''}"]
+        status = status or f"gain {show_z(gain)}  bound {show_z(bound)}"
+        lines = [f"{elapsed:6.1f} s  {status}{'  (final)' if final else ''}"]
         for r in range(self.H):
             row = []
             for c in range(self.W):

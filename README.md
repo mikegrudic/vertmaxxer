@@ -104,6 +104,7 @@ By default it plays by the same rules as the published survey:
 | `--max-road-fraction F` | At most this share of the distance on roads (default 0.1; 0 for trails only) |
 | `--trailhead-roads M` | Walkable roads around the start, in meters (default 400; 0 for none) |
 | `--turn-penalty GAIN` | Climb a turnaround must be worth, in feet (meters with `--metric`; default 30, 0 for free). Applies to shapes that can turn back mid-trail (`out-and-back`, `any`, ...); higher keeps routes from nipping up short side trips |
+| `--vert GAIN` | Instead of `--distance` or `--time`: the route climbing at least GAIN (feet, meters with `--metric`) with the least grade-adjusted distance. It widens a grade-adjusted budget until the target is reachable, then minimizes within it. Defaults to `--topology any` and turnarounds every 100 m (`--seg-max`); turnarounds cost nothing here. With `--gap` it also prints the time |
 | `--live` | Draw the best route so far in the terminal as the search runs (braille-dot map: route bright, network dim, start ●), redrawn as it improves |
 | `--sicko` | Every bump counts: any shape, with free turnarounds every 50 m, on unsmoothed elevation (`--topology any --turn-penalty 0 --smooth 0 --seg-max 50`; any of them can still be set). The reported gain stays smoothed over 50 m (the unsmoothed figure beside it is what was maximized); long routes take longer to solve |
 | `--any-end` | Allow traverses to end on the Mount Washington Auto Road, at its summit, or on Breakneck Road |

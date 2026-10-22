@@ -76,6 +76,51 @@ class Route:
         core.plot(path, self.edges, vars(self), self.anchors, metric)
 
 
+GAIN_TARGET_MAX_MI = 100.0  # the most grade-adjusted miles a gain-target search widens to
+
+
+class _Short(Exception):
+    """A gain-target step's most climbing (``score_m``) falls short of the target."""
+
+    def __init__(self, score_m, proven, n_edges, all_twice_m):
+        super().__init__(score_m)
+        self.score_m, self.proven, self.n_edges, self.all_twice_m = score_m, proven, n_edges, all_twice_m
+
+
+def _least_gap_for(args):
+    """find_route for a gain target: search growing grade-adjusted budgets until the most climbing within one
+    reaches the target, then find the least grade-adjusted distance that does within it."""
+    target_ft = args["gain_target_ft"]
+    if not (target_ft > 0 and math.isfinite(target_ft)):
+        raise OptionError("gain_target_ft must be a positive number")
+    if args["distance_mi"] is not None or args["time_h"] is not None:
+        raise OptionError("give one of a gain target, a distance or a time")
+    if args["minimize"]:
+        raise OptionError("a gain target already finds the least distance; it can't be combined with minimize")
+    target = target_ft / M_TO_FT
+    flat_mi, last = max(1.5, target_ft / 800.0), None  # a first guess: 800 ft per grade-adjusted mile
+    while True:
+        print(f"Searching up to {core.show_d(flat_mi * MI_TO_M)} grade-adjusted for {core.show_z(target)} of climbing")
+        try:
+            return find_route(**dict(args, gain_target_ft=None, time_h=flat_mi / 60, gap=1.0, pace=None,
+                                     _target_gain_m=target))
+        except _Short as short:
+            # The network stopped growing, the search proved its best, and the budget covers every edge twice: no
+            # bigger budget can climb more.
+            if short.proven and last == short.n_edges and flat_mi * MI_TO_M >= short.all_twice_m:
+                raise VertmaxxerError(f"no route reaches {core.show_z(target)} of climbing: the most within reach "
+                                      f"is {core.show_z(short.score_m)}") from None
+            if flat_mi >= GAIN_TARGET_MAX_MI:
+                raise VertmaxxerError(f"no route within {core.show_d(flat_mi * MI_TO_M)} grade-adjusted reaches "
+                                      f"{core.show_z(target)} of climbing (the most found: "
+                                      f"{core.show_z(short.score_m)})") from None
+            grow = 2.0 if short.score_m <= 0 else min(2.0, max(1.25, 1.2 * target / short.score_m))
+            if last == short.n_edges:  # nothing new in reach: enough budget to use all of it
+                grow = max(grow, short.all_twice_m / MI_TO_M / flat_mi)
+            print(f"  the most climbing found was {core.show_z(short.score_m)}; widening the search")
+            flat_mi, last = min(GAIN_TARGET_MAX_MI, flat_mi * grow), short.n_edges
+
+
 def _route(edges, m, start, end, proven, min_loop, min_loop_frac, heads=None, anchors=None, access=None,
            smooth_m=core.REPORT_SMOOTH_M):
     """The solved route; with ``access`` (the real start, and the edges from it to the solver's start), that path is
@@ -341,9 +386,9 @@ def _quietly(f):
 def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pace=None, gap=None, end=None,
                end_trailheads=False, min_end_dist_mi=1.0, max_road_fraction=0.1, trailhead_roads_m=400.0, roads=False, roads_only=False, paved_only=False,
                road_time_frac=None, ways=None, closures=(), any_end=False, minimize=False, min_loop_mi=1.0,
-               min_loop_frac=0.25, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=500.0, time_limit_s=None,
+               min_loop_frac=0.25, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
                workers=8, verbose=False, marked_only=False, primary_roads=False, turn_penalty_ft=TURN_PENALTY_FT,
-               on_route=None):
+               on_route=None, gain_target_ft=None, _target_gain_m=None):
     """The route with the most climbing (or with ``minimize``, the least) from ``start``.
 
     ``start`` is (lat, lon), or a list of them to let the solver pick. ``distance_mi`` is the most the route may
@@ -358,12 +403,20 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     ``marked_only`` herd paths and other informal or unmarked ways. Primary roads are only crossed unless
     ``primary_roads`` (trunk roads always). ``quiet`` silences progress output.
 
+    With ``gain_target_ft`` instead of a distance or time, the route climbing at least that much with the least
+    grade-adjusted distance: a search over growing grade-adjusted budgets. ``seg_max_m`` defaults to 100 for it (500
+    otherwise).
+
     ``on_route(edges, m, gain_m, bound_m, elapsed_s, start, final=False)``, if given, is called with each better
     route the search finds (``m`` counts the runs of each of ``edges``), and the final one: e.g. a ``live.LiveMap``.
 
     Raises OptionError (a ValueError) for invalid options, and VertmaxxerError if no route fits or a data source
     fails.
     """
+    if gain_target_ft is not None:
+        return _least_gap_for(dict(locals()))
+    if seg_max_m is None:  # turnaround spacing: finer for a gain target, where it's distance wasted
+        seg_max_m = 100.0 if _target_gain_m is not None else 500.0
     if time_limit_s is None:
         time_limit_s = TIME_LIMITS.get(topology, 120.0)
     for name, x in dict(distance_mi=distance_mi, time_h=time_h, pace=pace, gap=gap, time_limit_s=time_limit_s,
@@ -519,6 +572,26 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                   turn_penalty=turn_penalty_ft / core.M_TO_FT if shape["spurs"] != 0 else 0.0, start_cost=costs,
                   start_road=access_road, start_gain=access_gain)
     budget_m = budget_flat or budget
+    if _target_gain_m is not None:  # one step of a gain-target search (_least_gap_for)
+        info, proven0, first = {}, False, min(60.0, time_limit_s / 3)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                m0, _, _, proven0 = core.solve(
+                    edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers, False, info=info,
+                    hint=None if ends else _seed(edges, starts[0], 0.7 * budget_m - (costs[0] if costs else 0.0), shape,
+                                                 min_loop_mi * MI_TO_M, min_loop_frac, common["max_road_frac"]),
+                    **common)
+        except VertmaxxerError:
+            pass
+        if info.get("gain", 0.0) < _target_gain_m:
+            raise _Short(info.get("gain", 0.0), proven0, len(edges), 2 * sum(e.get("cost", e["length"]) for e in edges))
+        print(f"The most climbing within this budget is at least {core.show_z(info['gain'])}; "
+              f"finding the least grade-adjusted distance for {core.show_z(_target_gain_m)}")
+        m, s, t, proven = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, time_limit_s, workers,
+                                     verbose, hint=m0, min_gain=_target_gain_m, **common, on_route=on_route,
+                                     stall=max(120.0, time_limit_s / 3) if time_limit_s > 240 else None)
+        return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s),
+                      smooth_m)
     if minimize and hint is None:
         # A route long enough to minimize from is hard to find directly: the length has to land in a narrow band.
         # The hilliest route tends to fill the budget, so find one first and minimize from it, its length (if

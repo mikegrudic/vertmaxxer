@@ -1174,3 +1174,53 @@ def test_live_option_needs_a_terminal(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         cli.main(["--start", "44,-72", "--distance", "5", "--live"])
     assert isinstance(got["on_route"], live.LiveMap)
+
+
+def test_least_gap_route_for_a_gain_target(offline):
+    """A trail rising 50 m/km: 100 m of climbing takes 2 km out and back, the least grade-adjusted distance."""
+    offline(osm([(1, PTS, PATH)]))
+    r = run(PTS[0], topology="out-and-back", gain_target_ft=100 * core.M_TO_FT)
+    assert r.gain_ft >= 100 * core.M_TO_FT - 1 and 3.9 < r.distance_mi * 1.609344 < 4.3
+
+
+class TwoGradesDEM(FakeDEM):  # 10% northward, 4% eastward
+    def __call__(self, lat, lon):
+        return ((np.asarray(lat) - 44.0) * M_PER_DEG * 0.10
+                + (np.asarray(lon) + 72.0) * M_PER_DEG * np.cos(np.radians(44.0)) * 0.04)
+
+
+def test_gain_target_takes_the_steep_trail(offline, monkeypatch):
+    """90 m up a 10% trail (1.8 km out and back) or a 4% one (4.5 km): the steep one is less grade-adjusted distance."""
+    east = [(44.0, -72.0 + i * 50 / (M_PER_DEG * np.cos(np.radians(44.0)))) for i in range(101)]
+    offline(osm([(1, PTS, PATH), (2, east, {"highway": "path", "name": "Gentle Trail"})]))
+    monkeypatch.setattr(core, "DEM", TwoGradesDEM)
+    r = run(PTS[0], topology="out-and-back", gain_target_ft=90 * core.M_TO_FT)
+    assert np.abs(r.lon - PTS[0][1]).max() < 1e-4 and 1.7 < r.distance_mi * 1.609344 < 2.1
+
+
+def test_unreachable_gain_target(offline):
+    offline(osm([(1, PTS, PATH)]))  # 250 m of climbing in all
+    with pytest.raises(vm.VertmaxxerError, match="reaches"):
+        run(PTS[0], topology="out-and-back", gain_target_ft=400 * core.M_TO_FT, time_limit_s=5)
+
+
+@pytest.mark.parametrize("kw", [dict(distance_mi=5), dict(minimize=True), dict(gain_target_ft=-10)])
+def test_gain_target_option_errors(kw):
+    kw = dict(dict(start=(44.0, -72.0), gain_target_ft=500), **kw)
+    with pytest.raises(vm.OptionError):
+        vm.find_route(**kw)
+
+
+def test_vert_option_in_the_users_units(monkeypatch):
+    """--vert in feet (meters with --metric), any shape unless --topology says otherwise."""
+    got = {}
+
+    def capture(start, distance_mi=None, topology=None, **k):
+        got.update(k, distance_mi=distance_mi, topology=topology)
+        raise vm.VertmaxxerError("stop")
+    monkeypatch.setattr(cli, "find_route", capture)
+    for flags, ft, shape in ((["--vert", "500"], 500, "any"), (["--vert", "500", "--topology", "loop"], 500, "loop"),
+                             (["--vert", "100", "--metric"], 100 * core.M_TO_FT, "any")):
+        with pytest.raises(SystemExit):
+            cli.main(["--start", "44,-72"] + flags)
+        assert got["gain_target_ft"] == pytest.approx(ft) and got["distance_mi"] is None and got["topology"] == shape

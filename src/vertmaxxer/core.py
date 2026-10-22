@@ -905,7 +905,7 @@ def subdivide(edges, seg_max):
 def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, verbose, hint=None,
           min_loop_frac=0.0, road_time_frac=None, start_cost=None, minimize=False, min_length=0.0,
           no_turnarounds=False, turnaround_ok=(), max_road_frac=None, turn_penalty=0.0, start_road=None,
-          start_gain=None, stall=None, on_route=None):
+          start_gain=None, stall=None, on_route=None, min_gain=None, info=None):
     """Return (traversal count per edge, start node, end node, proven optimal) for the best route found.
 
     ``topology`` is a TOPOLOGIES entry. Each loop must be at least ``min_loop`` (m) long and at least
@@ -924,7 +924,11 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     ``start_road`` (m) of road toward the road cap and ``start_gain`` (m) of climbing. Edges
     marked ``frozen`` can't be used; an edge with ``link`` = i is run exactly once when start i is used and never
     otherwise (e.g. a walk out via one trailhead and back via another). With ``minimize`` the route climbing the
-    least is found instead, at least ``min_length`` (m) long.
+    least is found instead, at least ``min_length`` (m) long. With ``min_gain`` (m), the route with the least distance
+    (or cost) climbing at least that much; ``budget`` is then a cap, and turnarounds cost nothing (a side trip is
+    taken only if it's the cheapest climbing).
+
+    ``info``, a dict if given, gets the route's ``gain``, ``score`` (gain less turnaround costs) and ``cost`` (m).
 
     ``hint`` is an optional traversal count per edge (e.g. a route found with a smaller budget) to start from.
     """
@@ -1126,17 +1130,23 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     if spurs is not None:
         md.Add(sum(leaves) <= spurs)
 
-    # Objective in units of 2 * gain in decimeters.
-    objective = sum(dz[e] * (a[e] + 2 * b[e]) for e in range(E))
+    # Climbing in units of 2 * gain in decimeters; the objective adds the turnaround costs.
+    climb = sum(dz[e] * (a[e] + 2 * b[e]) for e in range(E))
     if start_gain is not None:  # out and back: every meter up or down is climbed once
-        objective += sum(round(20 * g) * s[i] for i, g in enumerate(start_gain))
+        climb += sum(round(20 * g) * s[i] for i, g in enumerate(start_gain))
     if p2p:
-        objective += sum(z_node[n] * t[j] for j, n in enumerate(T)) - sum(z_node[n] * s[i] for i, n in enumerate(S))
+        climb += sum(z_node[n] * t[j] for j, n in enumerate(T)) - sum(z_node[n] * s[i] for i, n in enumerate(S))
+    objective = climb  # a new expression below: += would change climb in place
     if turn_penalty:
-        objective += (1 if minimize else -1) * round(20 * turn_penalty) * sum(leaves)
+        objective = climb + (1 if minimize else -1) * round(20 * turn_penalty) * sum(leaves)
     if min_length:
         md.Add(sum(L[e] * (a[e] + 2 * b[e]) for e in range(E)) + extra >= int(min_length))
-    if minimize:
+    cost = sum(C[e] * (a[e] + 2 * b[e]) for e in range(E)) + extra
+    what = "grade-adjusted" if any("cost" in e for e in edges) else "distance"
+    if min_gain is not None:
+        md.Add(climb >= round(20 * min_gain))
+        md.Minimize(cost)
+    elif minimize:
         md.Minimize(objective)
     else:
         md.Maximize(objective)
@@ -1158,7 +1168,8 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
             md.ClearHints()
             for i, val in enumerate(fs.response_proto.solution):
                 md.AddHint(md.get_int_var_from_proto_index(i), val)
-            print(f"  hint completed: gain {show_z(fs.ObjectiveValue() / 20)}")
+            print(f"  hint completed: {what} {show_d(fs.ObjectiveValue())}" if min_gain is not None else
+                  f"  hint completed: gain {show_z(fs.ObjectiveValue() / 20)}")
         else:
             print("  hint could not be completed; using it on the edges only")
 
@@ -1180,6 +1191,19 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
         best, last = None, None  # the best gain shown, and when it was found
 
         def on_solution_callback(self):
+            if min_gain is not None:  # progress in distance
+                d = self.ObjectiveValue()
+                if _improved(d, self.best, True):
+                    self.last, gain = time.time(), self.Value(climb) / 20
+                    status = f"{what} {show_d(d)}  gain {show_z(gain)}  bound {show_d(self.BestObjectiveBound())}"
+                    if on_route:
+                        on_route(edges, np.array([self.Value(a[e]) + 2 * self.Value(b[e]) for e in range(E)]), gain,
+                                 None, self.last - t0, starts[next(i for i in range(len(S)) if self.Value(s[i]))],
+                                 status=status)
+                    else:
+                        print(f"  {self.last - t0:6.1f} s  {status}")
+                    self.best = d
+                return
             gain = gain_m(self.ObjectiveValue(), self)
             if _improved(gain, self.best, minimize):
                 self.last = time.time()
@@ -1214,6 +1238,19 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
         raise VertmaxxerError(_no_route(solver.StatusName(status), time_limit))
     m = np.array([solver.Value(a[e]) + 2 * solver.Value(b[e]) for e in range(E)])
     start = starts[next(i for i in range(len(S)) if solver.Value(s[i]))]
+    if info is not None:
+        info.update(gain=solver.Value(climb) / 20, cost=solver.Value(cost),
+                    score=(solver.Value(climb) - turn_units * sum(solver.Value(x) for x in leaves)) / 20)
+    if min_gain is not None:
+        status_line = (f"{what} {show_d(solver.ObjectiveValue())}  gain {show_z(solver.Value(climb) / 20)}  "
+                       f"bound {show_d(solver.BestObjectiveBound())}")
+        if on_route:
+            on_route(edges, m, solver.Value(climb) / 20, None, time.time() - t0, start, final=True, status=status_line)
+        print(f"  {solver.StatusName(status).lower()}: {status_line}")
+        if on_route and stalled.is_set():
+            print(f"  no better route in {stall:.0f} s; stopped")
+        end = ends[next(j for j in range(len(T)) if solver.Value(t[j]))] if p2p else start
+        return m, start, end, status == cp_model.OPTIMAL
     if on_route:
         on_route(edges, m, gain_m(solver.ObjectiveValue(), solver), solver.BestObjectiveBound() / 20,
                  time.time() - t0, start, final=True)

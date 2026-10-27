@@ -673,6 +673,7 @@ def contract(edges, keep):
             roadpt=np.concatenate([a["roadpt"], b["roadpt"][1:]]),
             flatpt=np.concatenate([_flatpt(a), _flatpt(b)[1:]]),
             length=a["length"] + b["length"], road=a["road"] or b["road"],
+            sides=a.get("sides", False) and b.get("sides", False),
         )
         del adj[n]
         adj[a["u"]] -= {i, j}
@@ -886,6 +887,7 @@ def subdivide(edges, seg_max):
                 lat=e["lat"][sl], lon=e["lon"][sl], z_raw=e["z_raw"][sl], z=e["z"][sl], z_std=e.get("z_std", e["z"])[sl], names=e["names"][sl],
                 roadpt=e["roadpt"][sl],
                 length=e["length"] * (e["s"][i1] - e["s"][i0]) / e["s"][-1], road=e["road"],
+                sides=e.get("sides", False),
             ))
     for e in out:
         e["var"] = float(np.sum(np.abs(np.diff(e["z"]))))
@@ -905,7 +907,7 @@ def subdivide(edges, seg_max):
 def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, verbose, hint=None,
           min_loop_frac=0.0, road_time_frac=None, start_cost=None, minimize=False, min_length=0.0,
           no_turnarounds=False, turnaround_ok=(), max_road_frac=None, turn_penalty=0.0, start_road=None,
-          start_gain=None, stall=None, on_route=None, min_gain=None, info=None):
+          start_gain=None, stall=None, on_route=None, min_gain=None, info=None, start_avoid=None):
     """Return (traversal count per edge, start node, end node, proven optimal) for the best route found.
 
     ``topology`` is a TOPOLOGIES entry. Each loop must be at least ``min_loop`` (m) long and at least
@@ -921,7 +923,8 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     progress line, and the final one.
 
     ``start_cost`` (m per start) is added to the distance when that start is used, e.g. the walk to it, with
-    ``start_road`` (m) of road toward the road cap and ``start_gain`` (m) of climbing. Edges
+    ``start_road`` (m) of road toward the road cap and ``start_gain`` (m) of climbing; ``start_avoid`` (edge indices
+    per start) are left out of the route when that start is used, e.g. the edges of that walk. Edges
     marked ``frozen`` can't be used; an edge with ``link`` = i is run exactly once when start i is used and never
     otherwise (e.g. a walk out via one trailhead and back via another). With ``minimize`` the route climbing the
     least is found instead, at least ``min_length`` (m) long. With ``min_gain`` (m), the route with the least distance
@@ -931,6 +934,10 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     ``info``, a dict if given, gets the route's ``gain``, ``score`` (gain less turnaround costs) and ``cost`` (m).
 
     ``hint`` is an optional traversal count per edge (e.g. a route found with a smaller budget) to start from.
+
+    Edges marked ``sides`` (streets run on both sides) may be run twice even in shapes that retrace nothing (loop,
+    figure-8, traverse), but never as a turnaround and never as a second lap. The loop count is then taken over the
+    edges run once, so a stretch of street up one side and down the other joins its two ends into the same loop.
     """
     node_ids = sorted({e["u"] for e in edges} | {e["v"] for e in edges}, key=str)
     idx = {n: i for i, n in enumerate(node_ids)}
@@ -947,10 +954,11 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     p2p = ends is not None
     loops, spurs, start_on = topology["loops"], topology["spurs"], topology["start"]
     reuse, retrace_loops = topology["reuse"], topology.get("retrace_loops", False)
+    sides = not reuse and any(e.get("sides") for e in edges)  # streets run on both sides in a no-retrace shape
     keep = [i for i, n in enumerate(starts) if n in idx]
     starts = [starts[i] for i in keep]
-    start_cost, start_road, start_gain = ([x[i] for i in keep] if x is not None else None
-                                          for x in (start_cost, start_road, start_gain))
+    start_cost, start_road, start_gain, start_avoid = ([x[i] for i in keep] if x is not None else None
+                                                       for x in (start_cost, start_road, start_gain, start_avoid))
     if not starts:
         raise VertmaxxerError("No start is reachable within the distance budget.")
     S = [idx[n] for n in starts]
@@ -970,6 +978,9 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     for e in range(E):
         if "link" in edges[e]:
             md.Add(a[e] == s[edges[e]["link"]])
+    for i, ks in enumerate(start_avoid or ()):
+        for k in ks:
+            md.Add(a[k] + b[k] == 0).OnlyEnforceIf(s[i])
     if p2p:
         md.AddExactlyOne(t)
 
@@ -984,7 +995,8 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
             md.Add(a[e] == 0)
         if "link" in edges[e]:
             md.Add(b[e] == 0)
-        if not reuse or edges[e].get("once") or (eu[e] == ev[e] and not retrace_loops):
+        if ((not reuse and not edges[e].get("sides")) or edges[e].get("once")
+                or (eu[e] == ev[e] and not retrace_loops)):
             md.Add(b[e] == 0)
         for n in {eu[e], ev[e]}:
             md.AddImplication(a[e], v[n])
@@ -1038,7 +1050,7 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
 
     # Retraced edges must form a forest, i.e. admit an orientation along increasing rank with at
     # most one retraced edge entering each node.
-    if reuse and not retrace_loops:
+    if (reuse and not retrace_loops) or sides:
         into = [[] for _ in range(N)]
         for e in range(E):
             if eu[e] == ev[e]:
@@ -1098,7 +1110,7 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
                 md.AddImplication(s[i], side[n].Not())
     for i, n in enumerate(S):
         deg_a = sum(m * a[e] for e, m in inc[n])
-        if start_on == "loop":
+        if start_on == "loop" and not sides:  # with sides, also at the end of a street run both sides
             md.Add(deg_a >= 2).OnlyEnforceIf(s[i])
         elif start_on == "stem":
             md.Add(deg_a == 0).OnlyEnforceIf(s[i])
@@ -1113,7 +1125,17 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
             leaves.append(leaf)
     extra = sum(round(c) * s[i] for i, c in enumerate(start_cost)) if start_cost is not None else 0
     md.Add(sum(C[e] * (a[e] + 2 * b[e]) for e in range(E)) + extra <= int(budget))
-    if loops is not None:
+    if loops is not None and sides:
+        # Cycle rank of the edges run once (each component of which is then a simple loop), streets run on both
+        # sides only joining them: count the nodes those edges touch.
+        va = [md.NewBoolVar(f"va{n}") for n in range(N)]
+        for n in range(N):
+            touch = [a[e] for e, _ in inc[n]]
+            for x in touch:
+                md.AddImplication(x, va[n])
+            md.AddBoolOr(touch).OnlyEnforceIf(va[n]) if touch else md.Add(va[n] == 0)
+        md.Add(sum(a) - sum(va) <= loops - 1)
+    elif loops is not None:
         md.Add(sum(a) + sum(b) - sum(v) <= loops - 1)
     if road_time_frac is not None:
         t1 = [round(sum(e["gap"]) / 2) for e in edges]
@@ -1279,6 +1301,32 @@ def _no_route(status, time_limit):
     return f"No feasible route found ({status})"
 
 
+def _uturns(walk):
+    return [i for i in range(len(walk) - 1) if walk[i][2] == walk[i + 1][2] and walk[i][0] != walk[i][1]]
+
+
+def _no_uturns(walk):
+    """The walk ((u, v, edge) steps) reordered to turn straight back along an edge only where it must (a dead end):
+    elsewhere the stretch between two visits of the node is run the other way round."""
+    walk = list(walk)
+    while True:
+        n = len(_uturns(walk))
+        for i in _uturns(walk):
+            p, v = i + 1, walk[i][1]
+            at = [j for j in range(len(walk) + 1) if j != p and (walk[j][0] if j < len(walk) else walk[-1][1]) == v]
+            for q in sorted(at, key=lambda j: abs(j - p)):
+                lo, hi = sorted((p, q))
+                w = walk[:lo] + [(y, x, e) for x, y, e in reversed(walk[lo:hi])] + walk[hi:]
+                if len(_uturns(w)) < n:
+                    walk = w
+                    break
+            else:
+                continue
+            break
+        else:
+            return walk
+
+
 def assemble(edges, m, start, end):
     G = nx.MultiGraph()
     for e in np.flatnonzero(m):
@@ -1287,9 +1335,10 @@ def assemble(edges, m, start, end):
     if G.number_of_edges() == 0:
         raise VertmaxxerError("Empty route: no edge fits within the budget.")
     walk = nx.eulerian_path(G, source=start, keys=True) if end != start else nx.eulerian_circuit(G, source=start, keys=True)
+    walk = _no_uturns([(u, v, G[u][v][k]["eid"]) for u, v, k in walk])
     parts = []
     for u, v, k in walk:
-        e = edges[G[u][v][k]["eid"]]
+        e = edges[k]
         sl = slice(None) if e["u"] == u else slice(None, None, -1)
         parts.append({key: e[key][sl] for key in ("lat", "lon", "z_raw", "z", "names")})
         parts[-1]["z_std"] = e.get("z_std", e["z"])[sl]  # edges built without it: the search's own elevation

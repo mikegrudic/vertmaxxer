@@ -1224,3 +1224,33 @@ def test_vert_option_in_the_users_units(monkeypatch):
         with pytest.raises(SystemExit):
             cli.main(["--start", "44,-72"] + flags)
         assert got["gain_target_ft"] == pytest.approx(ft) and got["distance_mi"] is None and got["topology"] == shape
+
+def main_street_and_block():
+    """A dead-end Main Street, 1 km north to a block of streets 1 km on a side (uphill, on the fake DEM)."""
+    j, e = 44.0 + 1000 / M_PER_DEG, 1000 / (M_PER_DEG * np.cos(np.radians(44)))
+    step = lambda p, q: [(p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])) for f in np.linspace(0, 1, 11)]
+    J, NE, N2, NW = (j, -72.0), (j, -72.0 + e), (j + 1000 / M_PER_DEG, -72.0 + e), (j + 1000 / M_PER_DEG, -72.0)
+    street = lambda n: {"highway": "residential", "name": n}
+    return osm([(1, step((44.0, -72.0), J), street("Main Street")), (2, step(J, NE), street("Hill Street")),
+                (3, step(NE, N2), street("East Street")), (4, step(N2, NW), street("Top Street")),
+                (5, step(NW, J), street("West Street"))])
+
+
+def test_loop_runs_a_named_street_on_both_sides(offline, capsys):
+    offline(main_street_and_block())
+    with pytest.raises(vm.VertmaxxerError):  # a dead end: no loop without running Main Street twice
+        run((44.0, -72.0), 4, "loop", roads_only=True)
+    r = run((44.0, -72.0), 4, "loop", roads_only=True, both_sides=["main street"])
+    assert r.shape == "loop" and "street run on both sides" in r.details and r.closed
+    assert 5.4 < r.distance_mi * 1.609344 < 6.2  # Main Street twice and the block
+    run((44.0, -72.0), 4, "loop", roads_only=True, both_sides=["Main Street", "Elm Street"])
+    assert "no street named 'Elm Street'" in capsys.readouterr().err
+
+
+def test_cli_both_sides(monkeypatch):
+    got = {}
+    monkeypatch.setattr(cli, "find_route", lambda *a, **k: got.update(k) or (_ for _ in ()).throw(SystemExit(0)))
+    for argv, want in ((["--both-sides"], True), (["--both-sides", "Main Street"], ["Main Street"]), ([], False)):
+        with pytest.raises(SystemExit):
+            cli.main(["--start", "44,-72", "--distance", "5"] + argv)
+        assert got["both_sides"] == want

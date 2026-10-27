@@ -70,3 +70,81 @@ def test_budget_arguments(kw):
     import vertmaxxer as vm
     with pytest.raises(ValueError):
         vm.find_route((44.0, -72.0), **kw)
+
+
+# ---------------------------------------------------------------- streets run on both sides
+
+def build(nodes, segs):
+    """segs: [(u, v, flags)] between ``nodes`` {name: (lat, lon, z)}, flags e.g. dict(road=True, sides=True)."""
+    edges = []
+    for u, v, f in segs:
+        (la1, lo1, z1), (la2, lo2, z2) = nodes[u], nodes[v]
+        lat, lon, z = np.linspace(la1, la2, 11), np.linspace(lo1, lo2, 11), np.linspace(z1, z2, 11)
+        s = np.r_[0, np.cumsum(core._haversine(lat[:-1], lon[:-1], lat[1:], lon[1:]))]
+        road = f.get("road", False)
+        edges.append(dict(u=u, v=v, lat=lat, lon=lon, z=z, z_raw=z, s=s, length=float(s[-1]),
+                          names=np.full(11, f"{u}{v}", dtype=object), roadpt=np.full(11, road), road=road,
+                          sides=f.get("sides", False)))
+    return core.subdivide(edges, None)
+
+
+def runs(edges, start, budget):
+    m, s, t, _ = core.solve(edges, [start], None, budget, core.TOPOLOGIES["loop"], 0.0, 10, 1, False)
+    route = core.assemble(edges, m, s, t)
+    return ({edges[k]["names"][0]: int(m[k]) for k in np.flatnonzero(m)},
+            np.sum(np.maximum(0, np.diff(route["z"]))), route)
+
+
+# A flat triangle A-D-E at the start; a street E-G to a triangle G-H-I that climbs 100 m; a dead-end street E-K
+# that climbs 100 m.
+BS = {"A": (44.0, -72.0, 0.0), "D": (44.009, -72.0, 0.0), "E": (44.0045, -71.989, 0.0),
+      "G": (44.0045, -71.976, 0.0), "H": (44.0135, -71.976, 100.0), "I": (44.009, -71.965, 0.0),
+      "K": (43.9955, -71.978, 100.0), "S": (43.991, -72.0, 0.0)}
+TRI = [("A", "D", {}), ("D", "E", {}), ("E", "A", {})]
+HILL = [("G", "H", {}), ("H", "I", {}), ("I", "G", {})]
+STREET = dict(road=True, sides=True)
+
+
+def test_street_both_sides_joins_two_loops_into_one():
+    """Up the street on one side, round the hilly loop, back down the other side: still one loop."""
+    used, gain, _ = runs(build(BS, TRI + HILL + [("E", "G", STREET)]), "A", 12000)
+    assert used["EG"] == 2 and {"GH", "HI", "IG"} <= set(used) and gain == pytest.approx(100)
+    used, gain, _ = runs(build(BS, TRI + HILL + [("E", "G", dict(road=True))]), "A", 12000)  # without the rule
+    assert "EG" not in used and gain == pytest.approx(0)
+
+
+def test_loop_may_start_at_the_end_of_a_street_run_both_sides():
+    used, gain, _ = runs(build(BS, HILL + [("S", "G", STREET)]), "S", 12000)
+    assert used["SG"] == 2 and gain == pytest.approx(100)
+    with pytest.raises(core.VertmaxxerError):
+        runs(build(BS, HILL + [("S", "G", dict(road=True))]), "S", 12000)
+
+
+def test_no_turning_back_on_a_street_run_both_sides():
+    used, gain, _ = runs(build(BS, TRI + [("E", "K", STREET)]), "A", 12000)
+    assert "EK" not in used and gain == pytest.approx(0)
+
+
+def test_streets_run_both_sides_never_lap():
+    """Two hilly street loops at the start: running either twice would climb more, but that's a second lap."""
+    edges = network(road={("A", "B"), ("B", "C"), ("C", "A"), ("A", "D"), ("D", "E"), ("E", "A")})
+    for e in edges:
+        e["sides"] = True
+    used, gain, _ = runs(edges, "A", 15000)
+    assert set(used.values()) == {1} and gain == pytest.approx(100)
+
+
+def test_walks_turn_back_only_at_dead_ends():
+    walk = [("A", "B", 1), ("B", "C", 2), ("C", "B", 2), ("B", "D", 3), ("D", "C", 4), ("C", "E", 5), ("E", "A", 6)]
+    out = core._no_uturns(walk)
+    assert core._uturns(out) == [] and sorted(e for *_, e in out) == sorted(e for *_, e in walk)
+    assert out[0][0] == "A" and out[-1][1] == "A" and all(x[1] == y[0] for x, y in zip(out, out[1:]))
+    assert core._no_uturns([("A", "B", 1), ("B", "A", 1)]) == [("A", "B", 1), ("B", "A", 1)]
+
+
+def test_access_path_edges_stay_out_of_the_route():
+    """The walk to a start is run out and back on top of the route, so the route can't run it again."""
+    edges = build(BS, TRI + HILL + [("E", "G", STREET)])
+    k = next(i for i, e in enumerate(edges) if e["names"][0] == "EG")
+    m, *_ = core.solve(edges, ["A"], None, 12000, core.TOPOLOGIES["loop"], 0.0, 10, 1, False, start_avoid=[[k]])
+    assert m[k] == 0

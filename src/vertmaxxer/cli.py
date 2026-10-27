@@ -146,7 +146,7 @@ FLAGS = {"distance_mi": "--distance", "time_h": "--time", "pace": "--pace", "gap
          "seg_max_m": "--seg-max", "workers": "--workers", "max_road_fraction": "--max-road-fraction",
          "min_loop_frac": "--min-loop-frac", "min_loop_mi": "--min-loop", "trailhead_roads_m": "--trailhead-roads",
          "extra_mi": "--extra", "budget_mi": "--budget", "end_trailheads": "--end-trailheads", "roads_only": "--roads-only",
-         "turn_penalty_ft": "--turn-penalty", "gain_target_ft": "--vert"}
+         "turn_penalty_ft": "--turn-penalty", "gain_target_ft": "--vert", "both_sides": "--both-sides"}
 
 
 def _cli_message(err):
@@ -237,6 +237,9 @@ def main(argv=None):
                    help="skip herd paths and other informal or unmarked ways (shown as \"(unmarked)\" otherwise)")
     p.add_argument("--primary-roads", action="store_true",
                    help="allow running along primary roads (often a town's main street), not just across them")
+    p.add_argument("--both-sides", nargs="*", metavar="STREET",
+                   help="streets may be run twice, once on each side, in loops, figure-8s and traverses, but never "
+                        "turning back on them: every street, or just the named ones (e.g. --both-sides \"Main Street\")")
     p.add_argument("--max-road-fraction", type=float, metavar="F",
                    help="at most this share of the route's distance on roads, e.g. a road walk between trailheads "
                         "(default 0.1; 0 for trails only). Road crossings and the start's own roads don't count")
@@ -309,7 +312,8 @@ def main(argv=None):
                        time_limit_s=a.time_limit,
                        workers=a.workers, verbose=a.verbose,
                        turn_penalty_ft=_or(u.to_ft(a.turn_penalty), 0.0 if a.sicko else TURN_PENALTY_FT),
-                       on_route=_live_map(a.live), gain_target_ft=u.to_ft(a.vert))
+                       on_route=_live_map(a.live), gain_target_ft=u.to_ft(a.vert),
+                       both_sides=True if a.both_sides == [] else a.both_sides or False)
     except OptionError as err:
         p.error(_cli_message(err))
     except VertmaxxerError as err:

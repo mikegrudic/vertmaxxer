@@ -122,10 +122,15 @@ def _least_gap_for(args):
 
 
 def _route(edges, m, start, end, proven, min_loop, min_loop_frac, heads=None, anchors=None, access=None,
-           smooth_m=core.REPORT_SMOOTH_M):
+           smooth_m=core.REPORT_SMOOTH_M, topology=None):
     """The solved route; with ``access`` (the real start, and the edges from it to the solver's start), that path is
     run out and back around it without counting toward the shape."""
     shape, details = core.classify(edges, m, start, end, min_loop, min_loop_frac)
+    sides = sum(e["length"] for e, c in zip(edges, m) if c == 2 and e.get("sides"))
+    if sides and topology and not core.TOPOLOGIES[topology]["reuse"]:  # its shape, with streets run both sides
+        shape = topology
+        details = (f"{core.show_d(sum(e['length'] * c for e, c in zip(edges, m)))}, "
+                   f"with {core.show_d(sides)} of street run on both sides")
     if access and sum(edges[k]["length"] for k in access[1]) >= 16:
         m = np.array(m)
         for k in access[1]:
@@ -388,7 +393,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                road_time_frac=None, ways=None, closures=(), any_end=False, minimize=False, min_loop_mi=1.0,
                min_loop_frac=0.25, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
                workers=8, verbose=False, marked_only=False, primary_roads=False, turn_penalty_ft=TURN_PENALTY_FT,
-               on_route=None, gain_target_ft=None, _target_gain_m=None):
+               on_route=None, gain_target_ft=None, both_sides=False, _target_gain_m=None):
     """The route with the most climbing (or with ``minimize``, the least) from ``start``.
 
     ``start`` is (lat, lon), or a list of them to let the solver pick. ``distance_mi`` is the most the route may
@@ -402,6 +407,10 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     list) of closed segments, besides the bundled ones. ``max_sac`` (1-6) skips harder trails, and
     ``marked_only`` herd paths and other informal or unmarked ways. Primary roads are only crossed unless
     ``primary_roads`` (trunk roads always). ``quiet`` silences progress output.
+
+    ``both_sides`` lets streets be run twice, once on each side, in shapes that otherwise retrace nothing (loop,
+    figure-8, traverse), but never turning back on them: True for every street, or a list of street names
+    (e.g. ["Main Street"]). Shapes with retraced stems already allow it.
 
     With ``gain_target_ft`` instead of a distance or time, the route climbing at least that much with the least
     grade-adjusted distance: a search over growing grade-adjusted budgets. ``seg_max_m`` defaults to 100 for it (500
@@ -483,6 +492,11 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         except (ValueError, KeyError, TypeError) as err:
             raise OptionError(f'{f} isn\'t a closures file ({{"closed_segments": [[node, node], ...]}}): {err!r}')
     include, exclude = set(ways.get("include", ())), set(ways.get("exclude", ()))
+    if isinstance(both_sides, str):
+        both_sides = [both_sides]
+    if not isinstance(both_sides, bool) and not (isinstance(both_sides, (list, tuple, set))
+                                                 and all(isinstance(x, str) for x in both_sides)):
+        raise OptionError("both_sides must be True, False or a list of street names")
 
     budget = distance_mi * MI_TO_M
     anchors = starts_ll + ends_ll
@@ -517,6 +531,14 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     if primary_roads:
         edges = [dict(e, major=False) if e.get("highway") in ("primary", "primary_link") else e for e in edges]
     blocked = any(e.get("highway") in ("primary", "primary_link") and e.get("major") for e in edges)
+    if both_sides:
+        streets = None if both_sides is True else {x.casefold() for x in both_sides}
+        edges = [dict(e, sides=True) if e["road"] and (streets is None or e["names"][0].casefold() in streets) else e
+                 for e in edges]
+        found = {e["names"][0].casefold() for e in edges if e.get("sides")}
+        for x in both_sides if streets else ():
+            if x.casefold() not in found:
+                print(f"Warning: no street named {x!r} nearby to run on both sides", file=sys.stderr)
     # Highways only where they meet other roads; driveways (private) never.
     edges = [e for e in edges if e.get("service") != "driveway" or e.get("way") in include]
     if any_roads:
@@ -553,7 +575,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
 
     # A start off any loop (a trailhead up an approach trail, a street stub) starts loop shapes at the nearest loop,
     # the path there run out and back on top of the route and charged to the budget.
-    access, costs, access_road, access_gain = {}, None, None, None
+    access, costs, access_road, access_gain, access_edges = {}, None, None, None, None
     if shape["start"] == "loop":
         for st in starts:
             spur, at = core.access_spur(edges, st, ACCESS_MAX_M)
@@ -563,6 +585,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         starts, costs = list(access), [c for _, _, c in access.values()]
         access_road = [2 * sum(edges[k]["road_len"] for k in spur) for _, spur, _ in access.values()]
         access_gain = [sum(edges[k]["var"] for k in spur) for _, spur, _ in access.values()]
+        access_edges = [spur for _, spur, _ in access.values()]  # run out and back on top: not by the route too
     hint = None if budget_flat or ends else _seed(
         edges, starts[0], budget - (costs[0] if costs else 0.0), shape, min_loop_mi * MI_TO_M, min_loop_frac,
         None if any_roads else max_road_fraction, min_length=0.98 * budget if minimize else 0.0, minimize=minimize)
@@ -570,7 +593,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     common = dict(min_loop_frac=min_loop_frac, road_time_frac=road_time_frac,
                   max_road_frac=None if any_roads else max_road_fraction,
                   turn_penalty=turn_penalty_ft / core.M_TO_FT if shape["spurs"] != 0 else 0.0, start_cost=costs,
-                  start_road=access_road, start_gain=access_gain)
+                  start_road=access_road, start_gain=access_gain, start_avoid=access_edges)
     budget_m = budget_flat or budget
     if _target_gain_m is not None:  # one step of a gain-target search (_least_gap_for)
         info, proven0, first = {}, False, min(60.0, time_limit_s / 3)
@@ -591,7 +614,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                                      verbose, hint=m0, min_gain=_target_gain_m, **common, on_route=on_route,
                                      stall=max(120.0, time_limit_s / 3) if time_limit_s > 240 else None)
         return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s),
-                      smooth_m)
+                      smooth_m, topology)
     if minimize and hint is None:
         # A route long enough to minimize from is hard to find directly: the length has to land in a narrow band.
         # The hilliest route tends to fill the budget, so find one first and minimize from it, its length (if
@@ -623,7 +646,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                                   "crossed, which may cut the streets apart: allow running along them with "
                                   "--primary-roads") from None
         raise
-    return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s), smooth_m)
+    return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s), smooth_m,
+                  topology)
 
 
 # ---------------------------------------------------------------- spurify

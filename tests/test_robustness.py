@@ -1225,25 +1225,38 @@ def test_vert_option_in_the_users_units(monkeypatch):
             cli.main(["--start", "44,-72"] + flags)
         assert got["gain_target_ft"] == pytest.approx(ft) and got["distance_mi"] is None and got["topology"] == shape
 
-def main_street_and_block():
+BLOCK_E = 1000 / (M_PER_DEG * np.cos(np.radians(44)))  # 1 km of longitude
+
+
+def seg(p, q):
+    return [(p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])) for f in np.linspace(0, 1, 11)]
+
+
+def main_street_and_block(extra=()):
     """A dead-end Main Street, 1 km north to a block of streets 1 km on a side (uphill, on the fake DEM)."""
-    j, e = 44.0 + 1000 / M_PER_DEG, 1000 / (M_PER_DEG * np.cos(np.radians(44)))
-    step = lambda p, q: [(p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])) for f in np.linspace(0, 1, 11)]
+    j, e = 44.0 + 1000 / M_PER_DEG, BLOCK_E
     J, NE, N2, NW = (j, -72.0), (j, -72.0 + e), (j + 1000 / M_PER_DEG, -72.0 + e), (j + 1000 / M_PER_DEG, -72.0)
     street = lambda n: {"highway": "residential", "name": n}
-    return osm([(1, step((44.0, -72.0), J), street("Main Street")), (2, step(J, NE), street("Hill Street")),
-                (3, step(NE, N2), street("East Street")), (4, step(N2, NW), street("Top Street")),
-                (5, step(NW, J), street("West Street"))])
+    return osm([(1, seg((44.0, -72.0), J), street("Main Street")), (2, seg(J, NE), street("Hill Street")),
+                (3, seg(NE, N2), street("East Street")), (4, seg(N2, NW), street("Top Street")),
+                (5, seg(NW, J), street("West Street"))] + list(extra))
 
 
 def test_loop_runs_a_named_street_on_both_sides(offline, capsys):
-    offline(main_street_and_block())
-    with pytest.raises(vm.VertmaxxerError):  # a dead end: no loop without running Main Street twice
-        run((44.0, -72.0), 4, "loop", roads_only=True)
-    r = run((44.0, -72.0), 4, "loop", roads_only=True, both_sides=["main street"])
+    """From a block of streets, Main Street leads uphill to another block: only running it on both sides reaches it
+    in a loop."""
+    S0, S1 = (44.0, -72.0), (44.0, -72.0 + BLOCK_E)
+    S2, S3 = (44.0 - 1000 / M_PER_DEG, -72.0 + BLOCK_E), (44.0 - 1000 / M_PER_DEG, -72.0)
+    street = lambda n: {"highway": "residential", "name": n}
+    offline(main_street_and_block([(11, seg(S0, S1), street("Low Street")), (12, seg(S1, S2), street("Mill Street")),
+                                   (13, seg(S2, S3), street("River Street")), (14, seg(S3, S0), street("Dock Street"))]))
+    start = (44.0 - 1000 / M_PER_DEG, -72.0 + BLOCK_E / 2)  # on River Street
+    plain = run(start, 7, "loop", roads_only=True)
+    assert plain.distance_mi < 3 and "both sides" not in plain.details
+    r = run(start, 7, "loop", roads_only=True, both_sides=["main street"])
     assert r.shape == "loop" and "street run on both sides" in r.details and r.closed
-    assert 5.4 < r.distance_mi * 1.609344 < 6.2  # Main Street twice and the block
-    run((44.0, -72.0), 4, "loop", roads_only=True, both_sides=["Main Street", "Elm Street"])
+    assert r.distance_mi > 5.5 and r.gain_ft > plain.gain_ft
+    run(start, 7, "loop", roads_only=True, both_sides=["Main Street", "Elm Street"])
     assert "no street named 'Elm Street'" in capsys.readouterr().err
 
 
@@ -1254,3 +1267,11 @@ def test_cli_both_sides(monkeypatch):
         with pytest.raises(SystemExit):
             cli.main(["--start", "44,-72", "--distance", "5"] + argv)
         assert got["both_sides"] == want
+
+
+def test_road_run_loop_starts_on_its_own_street_loop(offline):
+    """On streets only, a start on a block of streets is on a loop: no walk to a footpath loop elsewhere."""
+    foot, P, Q = (44.0, -72.0), (44.0, -72.0 - BLOCK_E / 4), (44.0 - 250 / M_PER_DEG, -72.0 - BLOCK_E / 8)
+    offline(main_street_and_block([(9, seg(foot, P) + seg(P, Q)[1:] + seg(Q, foot)[1:], {"highway": "footway"})]))
+    r = run((44.0 + 1000 / M_PER_DEG, -72.0 + BLOCK_E / 2), 3, "loop", roads_only=True, ways={"include": [9]})
+    assert "access path" not in r.details

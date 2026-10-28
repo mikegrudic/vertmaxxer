@@ -578,7 +578,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     access, costs, access_road, access_gain, access_edges = {}, None, None, None, None
     if shape["start"] == "loop":
         for st in starts:
-            spur, at = core.access_spur(edges, st, ACCESS_MAX_M)
+            spur, at = core.access_spur(edges, st, ACCESS_MAX_M, roads=roads_only)
             cost = sum(sum(edges[k]["gap"]) if budget_flat else 2 * edges[k]["length"] for k in spur)
             if at not in access or cost < access[at][2]:
                 access[at] = (st, spur, cost)

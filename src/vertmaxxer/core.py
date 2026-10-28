@@ -683,24 +683,29 @@ def contract(edges, keep):
     return list(alive.values())
 
 
-def access_spur(edges, start, max_m):
-    """The access path from ``start`` to the nearest node on a loop of trail (loops closed by roads don't count).
+def access_spur(edges, start, max_m, roads=False):
+    """The access path from ``start`` to the nearest node on a loop of trail (loops closed by roads don't count,
+    unless ``roads``: a road run's loops are streets).
 
     Returns (edge indices along the path, that node), or ([], start) if ``start`` already lies on such a loop
     or none is within ``max_m``. Routes run this path out (and back) without it counting toward their shape,
     so a trailhead reached by an approach trail can still start a loop.
     """
-    # Parallel ways (e.g. a footway mapped alongside a cycleway) collapse to one edge: they aren't a loop.
-    G, T = nx.Graph(), nx.Graph()
+    G, T = nx.Graph(), nx.MultiGraph()
     for k, e in enumerate(edges):
-        if e["u"] == e["v"]:
+        u, v, w = e["u"], e["v"], e["length"]
+        if u == v:
             continue
-        for H, ok in ((G, True), (T, not e["roadpt"].any())):
-            if ok and (not H.has_edge(e["u"], e["v"]) or H[e["u"]][e["v"]]["w"] > e["length"]):
-                H.add_edge(e["u"], e["v"], w=e["length"], k=k)
+        if not G.has_edge(u, v) or G[u][v]["w"] > w:
+            G.add_edge(u, v, w=w, k=k)
+        # Parallel ways about as long as each other (a footway mapped alongside a cycleway) aren't a loop; a longer
+        # way round between the same two junctions is.
+        if (roads or not e["roadpt"].any()) and not any(abs(d["w"] - w) < max(30.0, 0.2 * min(d["w"], w))
+                                                        for d in T.get_edge_data(u, v, default={}).values()):
+            T.add_edge(u, v, w=w)
     bridges = {frozenset(b) for b in nx.bridges(T)}
     core = {n for u, v in T.edges() if frozenset((u, v)) not in bridges for n in (u, v)}
-    core |= {e["u"] for e in edges if e["u"] == e["v"] and not e["roadpt"].any()}  # a loop with one junction
+    core |= {e["u"] for e in edges if e["u"] == e["v"] and (roads or not e["roadpt"].any())}  # a one-junction loop
     if start in core or start not in G:
         return [], start
     dist, paths = nx.single_source_dijkstra(G, start, cutoff=max_m, weight="w")

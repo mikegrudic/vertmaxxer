@@ -239,7 +239,8 @@ def main(argv=None):
                    help="allow running along primary roads (often a town's main street), not just across them")
     p.add_argument("--both-sides", nargs="*", metavar="STREET",
                    help="streets may be run twice, once on each side, in loops, figure-8s and traverses, but never "
-                        "turning back on them: every street, or just the named ones (e.g. --both-sides \"Main Street\")")
+                        "turning back on them: every street, or just the named streets or routes "
+                        "(e.g. --both-sides \"Main Street\" \"NY 9D\")")
     p.add_argument("--max-road-fraction", type=float, metavar="F",
                    help="at most this share of the route's distance on roads, e.g. a road walk between trailheads "
                         "(default 0.1; 0 for trails only). Road crossings and the start's own roads don't count")

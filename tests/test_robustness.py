@@ -1237,7 +1237,7 @@ def main_street_and_block(extra=()):
     j, e = 44.0 + 1000 / M_PER_DEG, BLOCK_E
     J, NE, N2, NW = (j, -72.0), (j, -72.0 + e), (j + 1000 / M_PER_DEG, -72.0 + e), (j + 1000 / M_PER_DEG, -72.0)
     street = lambda n: {"highway": "residential", "name": n}
-    return osm([(1, seg((44.0, -72.0), J), street("Main Street")), (2, seg(J, NE), street("Hill Street")),
+    return osm([(1, seg((44.0, -72.0), J), dict(street("Main Street"), ref="NY 301")), (2, seg(J, NE), street("Hill Street")),
                 (3, seg(NE, N2), street("East Street")), (4, seg(N2, NW), street("Top Street")),
                 (5, seg(NW, J), street("West Street"))] + list(extra))
 
@@ -1256,8 +1256,9 @@ def test_loop_runs_a_named_street_on_both_sides(offline, capsys):
     r = run(start, 7, "loop", roads_only=True, both_sides=["main street"])
     assert r.shape == "loop" and "street run on both sides" in r.details and r.closed
     assert r.distance_mi > 5.5 and r.gain_ft > plain.gain_ft
+    assert "street run on both sides" in run(start, 7, "loop", roads_only=True, both_sides=["NY 301"]).details
     run(start, 7, "loop", roads_only=True, both_sides=["Main Street", "Elm Street"])
-    assert "no street named 'Elm Street'" in capsys.readouterr().err
+    assert "no street or route 'Elm Street'" in capsys.readouterr().err
 
 
 def test_cli_both_sides(monkeypatch):

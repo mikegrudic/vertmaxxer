@@ -440,7 +440,7 @@ def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, cl
                     u=seq[start], v=seq[i], latlon=ll, names=np.full(len(ll), name, dtype=object),
                     roadpt=np.full(len(ll), is_road), flatpt=np.full(len(ll), off_ground),
                     length=float(np.sum(_haversine(ll[:-1, 0], ll[:-1, 1], ll[1:, 0], ll[1:, 1]))),
-                    road=is_road, highway=tags["highway"], way=w["id"], surface=tags.get("surface"),
+                    road=is_road, highway=tags["highway"], way=w["id"], surface=tags.get("surface"), ref=tags.get("ref"),
                     service=tags.get("service"), major=tags["highway"] in MAJOR_ROADS,
                 ))
                 start = i

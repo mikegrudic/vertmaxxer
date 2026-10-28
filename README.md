@@ -101,7 +101,7 @@ By default it plays by the same rules as the published survey:
 | `--ways FILE` | Add or exclude particular OSM ways (see Road runs below) |
 | `--minimize` | Find the flattest route instead, covering at least 98% of `--distance`. Works well for loops and road runs. Elsewhere it starts from the hilliest route and works down, so a lollipop in a big trail network can stay far from the flattest; give it a longer `--time-limit` |
 | `--primary-roads` | Allow running along primary roads (often a town's main street), not just across them |
-| `--both-sides [STREET ...]` | Let a loop, figure-8 or traverse run a street twice, once on each side, but never turn back on it: every street, or only the ones named |
+| `--both-sides [STREET ...]` | Let a loop, figure-8 or traverse run a street twice, once on each side, but never turn back on it: every street, or only the streets or routes named |
 | `--max-road-fraction F` | At most this share of the distance on roads (default 0.1; 0 for trails only) |
 | `--trailhead-roads M` | Walkable roads around the start, in meters (default 400; 0 for none) |
 | `--turn-penalty GAIN` | Climb a turnaround must be worth, in feet (meters with `--metric`; default 30, 0 for free). Applies to shapes that can turn back mid-trail (`out-and-back`, `any`, ...); higher keeps routes from nipping up short side trips |
@@ -157,7 +157,7 @@ the private drives.
 
 A loop or traverse normally runs no street twice. `--both-sides` lets it run a street once on each side, as long as
 it never turns back on it: up one side of Main Street, round the side streets, and back down the other. Name streets
-to allow only those (`--both-sides "Main Street"`); with no names, every street qualifies. A street run on both
+or route numbers to allow only those (`--both-sides "Main Street" "NY 9D"`); with no names, every street qualifies. A street run on both
 sides doesn't add a loop, so this is still a loop.
 
 ```

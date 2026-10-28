@@ -409,8 +409,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     ``primary_roads`` (trunk roads always). ``quiet`` silences progress output.
 
     ``both_sides`` lets streets be run twice, once on each side, in shapes that otherwise retrace nothing (loop,
-    figure-8, traverse), but never turning back on them: True for every street, or a list of street names
-    (e.g. ["Main Street"]). Shapes with retraced stems already allow it.
+    figure-8, traverse), but never turning back on them: True for every street, or a list of street names or route
+    numbers (e.g. ["Main Street", "NY 9D"]). Shapes with retraced stems already allow it.
 
     With ``gain_target_ft`` instead of a distance or time, the route climbing at least that much with the least
     grade-adjusted distance: a search over growing grade-adjusted budgets. ``seg_max_m`` defaults to 100 for it (500
@@ -533,12 +533,15 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     blocked = any(e.get("highway") in ("primary", "primary_link") and e.get("major") for e in edges)
     if both_sides:
         streets = None if both_sides is True else {x.casefold() for x in both_sides}
-        edges = [dict(e, sides=True) if e["road"] and (streets is None or e["names"][0].casefold() in streets) else e
-                 for e in edges]
-        found = {e["names"][0].casefold() for e in edges if e.get("sides")}
+
+        def called(e):  # a street's name and route numbers
+            return {e["names"][0].casefold()} | {r.strip().casefold() for r in (e.get("ref") or "").split(";")}
+
+        edges = [dict(e, sides=True) if e["road"] and (streets is None or called(e) & streets) else e for e in edges]
+        found = set().union(*(called(e) for e in edges if e.get("sides")))
         for x in both_sides if streets else ():
             if x.casefold() not in found:
-                print(f"Warning: no street named {x!r} nearby to run on both sides", file=sys.stderr)
+                print(f"Warning: no street or route {x!r} nearby to run on both sides", file=sys.stderr)
     # Highways only where they meet other roads; driveways (private) never.
     edges = [e for e in edges if e.get("service") != "driveway" or e.get("way") in include]
     if any_roads:

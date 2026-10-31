@@ -259,7 +259,8 @@ def main(argv=None):
     p.add_argument("--minimize", action="store_true",
                    help="find the route that climbs the least, covering at least 98%% of --distance")
     p.add_argument("--min-loop", type=float, help="min length of each loop (miles, or km with --metric; default 1 mi)")
-    p.add_argument("--min-loop-frac", type=float, default=0.25, help="min length of each loop, as a fraction of the route")
+    p.add_argument("--min-loop-frac", type=float,
+                   help="min length of each loop, as a fraction of the route (default 0.25; 0.75 for loop-spurs)")
     p.add_argument("--max-sac", type=int, choices=range(1, 7), metavar="1-6",
                    help="exclude trails above this SAC scale grade (T1-T6)")
     p.add_argument("--dem", choices=["auto", "3dep", "terrarium"], default="auto",

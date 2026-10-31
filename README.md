@@ -43,7 +43,7 @@ outside the area already downloaded, fetches again.
    | `dumbbell`     | A loop, a repeated connector, a second loop, then back |
    | `traverse`     | Point to point; needs `--end LAT,LON` or `--end-trailheads` |
    | `double-lollipop` | A stem to two separate loops |
-   | `loop-spurs`   | One loop plus out-and-back side trips |
+   | `loop-spurs`   | One loop plus out-and-back side trips (the loop at least three-quarters of the route) |
    | `spurred`      | Any closed route with out-and-back side trips |
    | `any`          | Whatever climbs most, as long as no trail is run more than twice |
 
@@ -82,7 +82,7 @@ By default it plays by the same rules as the published survey:
 - **Turnarounds** (in out-and-backs and `any` routes) each count as 30 ft of climbing given up, so a route
   doesn't nip a few meters up a side street for a few feet. Dead-end road stubs under 100 m (alleys, lot
   entrances) and duplicate short ways are ignored.
-- **Loops** are at least 1 mi and a quarter of the route long. A traverse to `--end-trailheads` ends at least 1 mi
+- **Loops** are at least 1 mi and a quarter of the route long (`--min-loop-frac`; three-quarters for `loop-spurs`). A traverse to `--end-trailheads` ends at least 1 mi
   from its start (`--min-end-dist`); an `--end` at the start is refused, since that's a loop.
 - **Starts and ends** snap to the nearest trail or street, with a warning past 200 m and an error past 1 km.
 

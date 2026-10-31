@@ -76,6 +76,7 @@ class Route:
         core.plot(path, self.edges, vars(self), self.anchors, metric)
 
 
+LOOP_SPURS_MIN_LOOP_FRAC = 0.75  # min_loop_frac's default for loop-spurs (0.25 for other shapes)
 GAIN_TARGET_MAX_MI = 100.0  # the most grade-adjusted miles a gain-target search widens to
 
 
@@ -391,7 +392,7 @@ def _quietly(f):
 def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pace=None, gap=None, end=None,
                end_trailheads=False, min_end_dist_mi=1.0, max_road_fraction=0.1, trailhead_roads_m=400.0, roads=False, roads_only=False, paved_only=False,
                road_time_frac=None, ways=None, closures=(), any_end=False, minimize=False, min_loop_mi=1.0,
-               min_loop_frac=0.25, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
+               min_loop_frac=None, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
                workers=8, verbose=False, marked_only=False, primary_roads=False, turn_penalty_ft=TURN_PENALTY_FT,
                on_route=None, gain_target_ft=None, both_sides=False, _target_gain_m=None):
     """The route with the most climbing (or with ``minimize``, the least) from ``start``.
@@ -424,6 +425,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     """
     if gain_target_ft is not None:
         return _least_gap_for(dict(locals()))
+    if min_loop_frac is None:  # a spurred loop is mostly loop, its side trips short
+        min_loop_frac = LOOP_SPURS_MIN_LOOP_FRAC if topology == "loop-spurs" else 0.25
     if seg_max_m is None:  # turnaround spacing: finer for a gain target, where it's distance wasted
         seg_max_m = 100.0 if _target_gain_m is not None else 500.0
     if time_limit_s is None:

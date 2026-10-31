@@ -1276,3 +1276,24 @@ def test_road_run_loop_starts_on_its_own_street_loop(offline):
     offline(main_street_and_block([(9, seg(foot, P) + seg(P, Q)[1:] + seg(Q, foot)[1:], {"highway": "footway"})]))
     r = run((44.0 + 1000 / M_PER_DEG, -72.0 + BLOCK_E / 2), 3, "loop", roads_only=True, ways={"include": [9]})
     assert "access path" not in r.details
+
+
+def test_loop_spurs_default_loop_share(offline, monkeypatch):
+    """A spurred loop's loop is at least three-quarters of the route unless min_loop_frac says otherwise (other
+    shapes: a quarter), so its side trips stay side trips."""
+    a, b = (44.0, -72.0), (44.009, -72.0)
+    east = lambda p: (p[0], p[1] + 0.006)
+    sq = [(1, [a, b], PATH), (2, [b, east(b)], PATH), (3, [east(b), east(a)], PATH), (4, [east(a), a], PATH)]
+    offline(osm([(w, [(p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])) for f in np.linspace(0, 1, 41)], t)
+                 for w, (p, q), t in sq]))
+    got = []
+
+    def capture(*a, **k):
+        got.append(k["min_loop_frac"])
+        raise vm.VertmaxxerError("stop")
+    monkeypatch.setattr(core, "solve", capture)
+    for kw, want in ((dict(topology="loop-spurs"), 0.75), (dict(topology="loop"), 0.25),
+                     (dict(topology="loop-spurs", min_loop_frac=0.5), 0.5)):
+        with pytest.raises(vm.VertmaxxerError):
+            run(a, 3, **kw)
+        assert got[-1] == want

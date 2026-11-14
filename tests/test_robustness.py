@@ -1297,3 +1297,12 @@ def test_loop_spurs_default_loop_share(offline, monkeypatch):
         with pytest.raises(vm.VertmaxxerError):
             run(a, 3, **kw)
         assert got[-1] == want
+
+
+def test_breakneck_ridge_below_nimham_is_closed():
+    """Nothing below the Nimham Trail junction stays reachable from it, so no side trip can go down there."""
+    closed = core.load_closures(sorted(core.CLOSURES_DIR.glob("*.json")))
+    lower = json.load(open(core.CLOSURES_DIR / "breakneck_ridge_below_nimham_2026-11.json"))["closed_segments"]
+    junction = 5171491879
+    assert lower and all(frozenset(s) in closed for s in lower)
+    assert any(junction in s for s in lower)  # cut at the junction itself

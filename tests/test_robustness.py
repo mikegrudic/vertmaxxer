@@ -1376,3 +1376,11 @@ def test_dumbbell_search_starts_from_a_first_route(offline, monkeypatch):
     got = capture_solve(monkeypatch)
     r = run(a[3], 8, "dumbbell")
     assert got[-1]["hint"] is not None and r.shape == "dumbbell"
+
+
+def test_disused_undercliff_branch_is_closed():
+    """The disused branch is closed end to end; the Undercliff Trail it leaves and rejoins isn't."""
+    closed = core.load_closures(sorted(core.CLOSURES_DIR.glob("*.json")))
+    branch = json.load(open(core.CLOSURES_DIR / "undercliff_disused_branch_2026-11.json"))["closed_segments"]
+    assert len(branch) == 43 and all(frozenset(s) in closed for s in branch)
+    assert branch[0][0] == 1541706166 and branch[-1][1] == 1541706312  # its junctions with the Undercliff Trail

@@ -1321,3 +1321,58 @@ def test_time_at_a_gap_still_seeds_the_search(offline, monkeypatch):
     run((44.0, -72.0), None, "lollipop", roads_only=True, time_h=1.0, gap=12.0)  # foot of Main Street
     hint, budget, cost = got[-1]
     assert hint is not None and float(np.dot(hint, cost)) <= budget
+
+
+def square(sw, km=1.0, north_km=None):
+    """Corners SW, SE, NE, NW of a square ``km`` on a side (a rectangle ``north_km`` tall, if given)."""
+    n, e = 1000 * (north_km or km) / M_PER_DEG, 1000 * km / (M_PER_DEG * np.cos(np.radians(44)))
+    return [sw, (sw[0], sw[1] + e), (sw[0] + n, sw[1] + e), (sw[0] + n, sw[1])]
+
+
+def square_ways(first_id, corners, tags=PATH):
+    return [(first_id + i, seg(p, q), tags) for i, (p, q) in enumerate(zip(corners, corners[1:] + corners[:1]))]
+
+
+def capture_solve(monkeypatch):
+    got, real = [], core.solve
+    monkeypatch.setattr(core, "solve", lambda *a, **k: got.append(k) or real(*a, **k))
+    return got
+
+
+def test_loop_walks_past_a_loop_too_short_to_hold_it(offline):
+    """A start whose path passes a 300 m loop of trail on the way to a big one starts at the big one: a route
+    of at least the minimum loop can't fit in the small one."""
+    north = lambda p, m, east_m=0.0: (p[0] + m / M_PER_DEG, p[1] + east_m / (M_PER_DEG * np.cos(np.radians(44))))
+    F = (44.0, -72.0)
+    P = north(F, 300)
+    M, Q, J = north(P, 75, 60), north(P, 150), north(F, 600)
+    offline(osm([(1, seg(F, P), PATH), (2, seg(P, M), PATH), (3, seg(M, Q), PATH), (4, seg(Q, P), PATH),
+                 (5, seg(Q, J), PATH)] + square_ways(10, square(J))))
+    r = run(F, 6, "loop")
+    assert r.shape == "loop" and r.distance_mi > 2.4
+
+
+def test_loop_first_route_keeps_off_the_access_path(offline, monkeypatch):
+    """A road closes a climbier loop around the trail up to the start's loop (a low rectangle with a diagonal); the
+    first route the search starts from must still leave that trail to the walk out and back."""
+    F = (44.0, -72.0)
+    sq = square((44.0 + 1000 / M_PER_DEG, -72.0), north_km=0.2)
+    road = {"highway": "residential", "name": "Low Road"}
+    offline(osm([(1, seg(F, sq[0]), PATH), (2, seg(F, (44.0, sq[1][1])), road), (3, seg((44.0, sq[1][1]), sq[1]), road),
+                 (4, seg(sq[0], sq[2]), PATH)] + square_ways(10, sq)))
+    got = capture_solve(monkeypatch)
+    run(F, 8, "loop", roads=True)
+    hint, avoid = got[-1]["hint"], got[-1]["start_avoid"][0]
+    assert avoid and hint is not None and not any(hint[k] for k in avoid)
+
+
+def test_dumbbell_search_starts_from_a_first_route(offline, monkeypatch):
+    """Two squares of trail, each with a diagonal, joined by a path: the dumbbell search gets a first route to
+    start from."""
+    a = square((44.0, -72.0))
+    b = square((a[1][0], a[1][1] + 500 / (M_PER_DEG * np.cos(np.radians(44)))))
+    offline(osm(square_ways(10, a) + square_ways(20, b)
+                + [(1, seg(a[1], b[0]), PATH), (2, seg(a[0], a[2]), PATH), (3, seg(b[1], b[3]), PATH)]))
+    got = capture_solve(monkeypatch)
+    r = run(a[3], 8, "dumbbell")
+    assert got[-1]["hint"] is not None and r.shape == "dumbbell"

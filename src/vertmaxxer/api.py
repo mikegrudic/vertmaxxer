@@ -262,15 +262,17 @@ def _loops_through(edges, node, lo, hi, avoid=(), tries=30, road_weight=1.0):
 
 
 def _seed(edges, start, budget, shape, min_loop, min_loop_frac, max_road_frac=None, stems=16, min_length=0.0,
-          minimize=False):
+          minimize=False, avoid=frozenset()):
     """A quick route to start the solver from, as a count per edge: for a loop, a loop through the start; for a
-    lollipop, the climbiest (with ``minimize``, the flattest) of a few loops at the ends of short stems; within
-    ``max_road_frac`` of road, if given, and at least ``min_length`` long. None for other shapes, or if none fits.
+    dumbbell, that and a second loop out along a bridge; for a lollipop, the climbiest (with ``minimize``, the
+    flattest) of a few loops at the ends of short stems; within ``max_road_frac`` of road, if given, at least
+    ``min_length`` long, and clear of the nodes in ``avoid``. None for other shapes, or if none fits.
     Dense networks can otherwise take the solver minutes just to find a first route."""
     rw = 1.0 if max_road_frac is None else 5.0  # keep off roads where they're capped
     out_and_back = shape["loops"] in (0, None) and shape["spurs"] != 0 and shape["start"] in ("stem", None)
     figure8 = shape["loops"] == 2 and not shape["reuse"]
-    if not (out_and_back or figure8) and (shape["loops"] != 1 or shape["spurs"] != 0
+    dumbbell = shape["loops"] == 2 and shape["reuse"] and shape["start"] == "loop"
+    if not (out_and_back or figure8 or dumbbell) and (shape["loops"] != 1 or shape["spurs"] != 0
                                           or shape["start"] not in ("loop", "stem")):
         return None
 
@@ -292,7 +294,7 @@ def _seed(edges, start, budget, shape, min_loop, min_loop_frac, max_road_frac=No
     if out_and_back:  # also a valid start for "any": the climbiest shortest path there and back
         if minimize:
             return None
-        G = _graph(edges, road_weight=rw)
+        G = _graph(edges, avoid, road_weight=rw)
         if start not in G:
             return None
         _, path = nx.single_source_dijkstra(G, start, cutoff=budget / 2 * rw, weight="w")
@@ -302,24 +304,52 @@ def _seed(edges, start, budget, shape, min_loop, min_loop_frac, max_road_frac=No
             if ks and 2 * sum(edges[k]["length"] for k in ks) <= budget:
                 cands.append(counts_of((), ks))
         return best(cands)
-    if figure8:  # a loop through the start, and a second loop through one of its points, meeting only there
-        nodes_of = lambda ks: {n for k in ks for n in (edges[k]["u"], edges[k]["v"])}
-        length = lambda ks: sum(edges[k]["length"] for k in ks)
+    nodes_of = lambda ks: {n for k in ks for n in (edges[k]["u"], edges[k]["v"])}
+    length = lambda ks: sum(edges[k]["length"] for k in ks)
+    if dumbbell:  # a loop through the start, a bridge out from one of its points, a second loop at the bridge's end
+        if min_loop_frac >= 0.5:  # two loops can't each be half of the route and a bridge
+            return None
+        G = _graph(edges, avoid, road_weight=rw)
         cands = []
-        for first in _loops_through(edges, start, min_loop, budget - min_loop, road_weight=rw, tries=20)[:6]:
+        firsts = {frozenset(ks): ks for hi in (budget / 2, budget - min_loop)
+                  for ks in _loops_through(edges, start, min_loop, hi, avoid, road_weight=rw, tries=20)[:3]}.values()
+        for first in firsts:
+            on, F = nodes_of(first), length(first)
+            # Each loop at least min_loop_frac of the whole caps the whole at F / min_loop_frac.
+            most = min(budget, F / min_loop_frac / 1.01) if min_loop_frac else budget
+            for hub in list(on)[:: max(1, len(on) // 12)]:
+                H = G.subgraph(n for n in G if n not in on or n == hub)
+                most_d = (most - F - max(min_loop, F * min_loop_frac / (1 - min_loop_frac))) / 2
+                if most_d <= 0:
+                    break
+                dist, path = nx.single_source_dijkstra(H, hub, cutoff=most_d, weight="w")
+                for X in sorted((n for n in dist if dist[n] > 0), key=dist.get)[:: max(1, len(dist) // 8)]:
+                    bridge = [G[u][v]["k"] for u, v in zip(path[X], path[X][1:])]
+                    rest = F + 2 * length(bridge)
+                    lo = max(min_loop, rest * min_loop_frac / (1 - min_loop_frac) * 1.01)
+                    for second in _loops_through(edges, X, lo, most - rest, avoid=on | set(path[X][:-1]) | avoid,
+                                                 road_weight=rw, tries=10)[:2]:
+                        total = rest + length(second)
+                        if min_length <= total and min(F, length(second)) >= min_loop_frac * total * 1.01:
+                            cands.append(counts_of(first + second, bridge))
+        return best(cands)
+    if figure8:  # a loop through the start, and a second loop through one of its points, meeting only there
+        cands = []
+        for first in _loops_through(edges, start, min_loop, budget - min_loop, avoid, road_weight=rw, tries=20)[:6]:
             on = nodes_of(first)
             room = budget - length(first)
             for hub in list(on)[:: max(1, len(on) // 8)]:
-                for second in _loops_through(edges, hub, min_loop, room, avoid=on - {hub}, road_weight=rw, tries=10)[:2]:
+                for second in _loops_through(edges, hub, min_loop, room, avoid=(on - {hub}) | avoid, road_weight=rw,
+                                             tries=10)[:2]:
                     total = length(first) + length(second)
                     if min_length <= total and min(length(first), length(second)) >= min_loop_frac * total * 1.01:
                         cands.append(counts_of(first + second))
         return best(cands)
     if shape["start"] == "loop":
         lo = max(min_loop, min_length)
-        return best(counts_of(ks) for ks in _loops_through(edges, start, lo, budget, road_weight=rw,
+        return best(counts_of(ks) for ks in _loops_through(edges, start, lo, budget, avoid, road_weight=rw,
                                                           tries=200 if minimize else 30))
-    G = _graph(edges, road_weight=rw)
+    G = _graph(edges, avoid, road_weight=rw)
     if start not in G:
         return None
     dist, path = nx.single_source_dijkstra(G, start, cutoff=budget / 4, weight="w")
@@ -329,8 +359,8 @@ def _seed(edges, start, budget, shape, min_loop, min_loop_frac, max_road_frac=No
         d = sum(edges[k]["length"] for k in stem)
         lo = max(min_loop, 2 * d * min_loop_frac / (1 - min_loop_frac) * 1.01, min_length - 2 * d)
         # A minimize seed must land in the narrow band from min_length to the budget: try many more turnarounds.
-        loops = _loops_through(edges, X, lo, budget - 2 * d, avoid=set(path[X][:-1]), tries=80 if minimize else 10,
-                               road_weight=rw)
+        loops = _loops_through(edges, X, lo, budget - 2 * d, avoid=set(path[X][:-1]) | avoid,
+                               tries=80 if minimize else 10, road_weight=rw)
         for ks in (loops[-3:] if minimize else loops[:3]):
             cands.append(counts_of(ks, stem))
     return best(cands)
@@ -584,7 +614,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     access, costs, access_road, access_gain, access_edges = {}, None, None, None, None
     if shape["start"] == "loop":
         for st in starts:
-            spur, at = core.access_spur(edges, st, ACCESS_MAX_M, roads=roads_only)
+            spur, at = core.access_spur(edges, st, ACCESS_MAX_M, roads=roads_only, min_m=min_loop_mi * MI_TO_M)
             cost = sum(sum(edges[k]["gap"]) if budget_flat else 2 * edges[k]["length"] for k in spur)
             if at not in access or cost < access[at][2]:
                 access[at] = (st, spur, cost)
@@ -592,11 +622,15 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         access_road = [2 * sum(edges[k]["road_len"] for k in spur) for _, spur, _ in access.values()]
         access_gain = [sum(edges[k]["var"] for k in spur) for _, spur, _ in access.values()]
         access_edges = [spur for _, spur, _ in access.values()]  # run out and back on top: not by the route too
+    # The access path's nodes, but for the one it reaches the route at, are off limits to the first route too.
+    off = set()
+    if access_edges:
+        off = {n for k in access_edges[0] for n in (edges[k]["u"], edges[k]["v"])} - {starts[0]}
     hint, room = None, budget - (costs[0] if costs else 0.0)
     for _ in range(0 if ends else 8):
         hint = _seed(edges, starts[0], room, shape, min_loop_mi * MI_TO_M, min_loop_frac,
                      None if any_roads else max_road_fraction, min_length=0.98 * budget if minimize else 0.0,
-                     minimize=minimize)
+                     minimize=minimize, avoid=off)
         if hint is None or budget_flat is None:
             break
         # The seed measures distance: at a grade-adjusted budget, shorten it until its grade-adjusted cost fits.
@@ -617,7 +651,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                 m0, _, _, proven0 = core.solve(
                     edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers, False, info=info,
                     hint=None if ends else _seed(edges, starts[0], 0.7 * budget_m - (costs[0] if costs else 0.0), shape,
-                                                 min_loop_mi * MI_TO_M, min_loop_frac, common["max_road_frac"]),
+                                                 min_loop_mi * MI_TO_M, min_loop_frac, common["max_road_frac"],
+                                                 avoid=off),
                     **common)
         except VertmaxxerError:
             pass
@@ -641,7 +676,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                 m0, s0, _, _ = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers,
                                           False, hint=_seed(edges, starts[0], budget - (costs[0] if costs else 0.0),
                                                             shape, min_loop_mi * MI_TO_M, min_loop_frac,
-                                                            common["max_road_frac"]), **common)
+                                                            common["max_road_frac"], avoid=off), **common)
             length = sum(e["length"] * c for e, c in zip(edges, m0)) + (costs[starts.index(s0)] if costs else 0.0)
             if length < floor:
                 floor = length

@@ -683,9 +683,10 @@ def contract(edges, keep):
     return list(alive.values())
 
 
-def access_spur(edges, start, max_m, roads=False):
+def access_spur(edges, start, max_m, roads=False, min_m=0.0):
     """The access path from ``start`` to the nearest node on a loop of trail (loops closed by roads don't count,
-    unless ``roads``: a road run's loops are streets).
+    unless ``roads``: a road run's loops are streets) at least ``min_m`` long. A loop stays within one
+    2-edge-connected part of the network, so parts with less than ``min_m`` of trail in all don't count.
 
     Returns (edge indices along the path, that node), or ([], start) if ``start`` already lies on such a loop
     or none is within ``max_m``. Routes run this path out (and back) without it counting toward their shape,
@@ -703,9 +704,13 @@ def access_spur(edges, start, max_m, roads=False):
         if (roads or not e["roadpt"].any()) and not any(abs(d["w"] - w) < max(30.0, 0.2 * min(d["w"], w))
                                                         for d in T.get_edge_data(u, v, default={}).values()):
             T.add_edge(u, v, w=w)
-    bridges = {frozenset(b) for b in nx.bridges(T)}
-    core = {n for u, v in T.edges() if frozenset((u, v)) not in bridges for n in (u, v)}
-    core |= {e["u"] for e in edges if e["u"] == e["v"] and (roads or not e["roadpt"].any())}  # a one-junction loop
+    T.remove_edges_from([(u, v) for u, v in nx.bridges(T)])
+    core = set()
+    for part in nx.connected_components(T):
+        if len(part) > 1 and T.subgraph(part).size(weight="w") >= min_m:
+            core |= part
+    core |= {e["u"] for e in edges if e["u"] == e["v"] and (roads or not e["roadpt"].any())  # a one-junction loop
+             and e["length"] >= min_m}
     if start in core or start not in G:
         return [], start
     dist, paths = nx.single_source_dijkstra(G, start, cutoff=max_m, weight="w")

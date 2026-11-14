@@ -592,9 +592,18 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         access_road = [2 * sum(edges[k]["road_len"] for k in spur) for _, spur, _ in access.values()]
         access_gain = [sum(edges[k]["var"] for k in spur) for _, spur, _ in access.values()]
         access_edges = [spur for _, spur, _ in access.values()]  # run out and back on top: not by the route too
-    hint = None if budget_flat or ends else _seed(
-        edges, starts[0], budget - (costs[0] if costs else 0.0), shape, min_loop_mi * MI_TO_M, min_loop_frac,
-        None if any_roads else max_road_fraction, min_length=0.98 * budget if minimize else 0.0, minimize=minimize)
+    hint, room = None, budget - (costs[0] if costs else 0.0)
+    for _ in range(0 if ends else 8):
+        hint = _seed(edges, starts[0], room, shape, min_loop_mi * MI_TO_M, min_loop_frac,
+                     None if any_roads else max_road_fraction, min_length=0.98 * budget if minimize else 0.0,
+                     minimize=minimize)
+        if hint is None or budget_flat is None:
+            break
+        # The seed measures distance: at a grade-adjusted budget, shorten it until its grade-adjusted cost fits.
+        cost = float(np.dot(hint, [e["cost"] for e in edges])) + (costs[0] if costs else 0.0)
+        if cost <= budget_flat:
+            break
+        hint, room = None, room * 0.97 * budget_flat / cost
     floor = 0.98 * budget if minimize else 0.0
     common = dict(min_loop_frac=min_loop_frac, road_time_frac=road_time_frac,
                   max_road_frac=None if any_roads else max_road_fraction,

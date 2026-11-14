@@ -1306,3 +1306,18 @@ def test_breakneck_ridge_below_nimham_is_closed():
     junction = 5171491879
     assert lower and all(frozenset(s) in closed for s in lower)
     assert any(junction in s for s in lower)  # cut at the junction itself
+
+
+def test_time_at_a_gap_still_seeds_the_search(offline, monkeypatch):
+    """A grade-adjusted budget gets a first route to start from, within that budget, as a distance one does."""
+    NE, N2 = (44.0 + 1000 / M_PER_DEG, -72.0 + BLOCK_E), (44.0 + 2000 / M_PER_DEG, -72.0 + BLOCK_E)
+    spur = lambda p: seg(p, (p[0], p[1] + BLOCK_E / 2))  # side streets, so the block has several junctions
+    offline(main_street_and_block([(6, spur(NE), {"highway": "residential", "name": "Spur"}),
+                                   (7, spur(N2), {"highway": "residential", "name": "Top Spur"})]))
+    got = []
+    real = core.solve
+    monkeypatch.setattr(core, "solve", lambda edges, s, t, budget, *a, **k: got.append(
+        (k.get("hint"), budget, [e.get("cost", e["length"]) for e in edges])) or real(edges, s, t, budget, *a, **k))
+    run((44.0, -72.0), None, "lollipop", roads_only=True, time_h=1.0, gap=12.0)  # foot of Main Street
+    hint, budget, cost = got[-1]
+    assert hint is not None and float(np.dot(hint, cost)) <= budget

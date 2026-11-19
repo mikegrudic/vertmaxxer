@@ -1270,6 +1270,17 @@ def test_cli_both_sides(monkeypatch):
         assert got["both_sides"] == want
 
 
+def test_road_run_takes_public_stairs(offline):
+    """On streets only, a staircase between two streets is part of the network, though, as mapped, its ends stop a
+    few meters short of either street."""
+    north = lambda m: (44.0 + m / M_PER_DEG, -72.0)
+    street = lambda n: {"highway": "residential", "name": n}
+    offline(osm([(1, seg(north(0), north(500)), street("Low Street")), (2, seg(north(505), north(535)), {"highway": "steps"}),
+                 (3, seg(north(540), north(1540)), street("High Street"))]))
+    r = run(north(0), 2, "out-and-back", roads_only=True)
+    assert r.gain_ft > 150  # Low Street alone climbs 82 ft
+
+
 def test_road_run_loop_starts_on_its_own_street_loop(offline):
     """On streets only, a start on a block of streets is on a loop: no walk to a footpath loop elsewhere."""
     foot, P, Q = (44.0, -72.0), (44.0, -72.0 - BLOCK_E / 4), (44.0 - 250 / M_PER_DEG, -72.0 - BLOCK_E / 8)

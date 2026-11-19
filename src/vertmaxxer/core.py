@@ -490,11 +490,11 @@ NOT_ROUTES = ("driveway", "parking_aisle", "drive-through")  # service roads nob
 
 
 def road_network(edges, include=frozenset(), link_m=30.0):
-    """Roads only, paved or not (no trails, tracks, driveways or parking aisles), plus the ways in ``include`` whatever
-    their type, each of their dead ends joined to the nearest road node within ``link_m``: the sidewalks the graph
-    leaves out."""
-    out = [e for e in edges if e.get("way") in include
-           or (e["road"] and not e.get("major") and e.get("service") not in NOT_ROUTES)]
+    """Roads only, paved or not (no trails, tracks, driveways or parking aisles), plus public stairs and the ways in
+    ``include`` whatever their type, each of their dead ends joined to the nearest road node within ``link_m``: the
+    sidewalks the graph leaves out."""
+    extra = lambda e: e.get("way") in include or e.get("highway") == "steps"
+    out = [e for e in edges if extra(e) or (e["road"] and not e.get("major") and e.get("service") not in NOT_ROUTES)]
     pos, deg = {}, Counter()
     for e in out:
         pos[e["u"]], pos[e["v"]] = e["latlon"][0], e["latlon"][-1]
@@ -503,7 +503,7 @@ def road_network(edges, include=frozenset(), link_m=30.0):
     road = sorted({n for e in out if e["road"] for n in (e["u"], e["v"])})
     xy = np.array([pos[n] for n in road])
     for e in list(out):
-        if e["road"] or e.get("way") not in include:
+        if e["road"] or not extra(e):
             continue
         for n in (e["u"], e["v"]):
             if deg[n] == 1:

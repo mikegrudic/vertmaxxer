@@ -156,6 +156,51 @@ def test_gap_factor_eases_steadily_from_the_steepest_descents():
     assert np.all(np.diff(f) <= 1e-9)
 
 
+# ---------------------------------------------------------------- any against the other shapes
+
+def random_network(seed):
+    """A 3 x 4 grid of junctions 400 m apart at random heights, some links missing, some diagonals."""
+    rng = np.random.default_rng(seed)
+    step = 400 / 111195
+    name = lambda i, j: f"{i}{j}"
+    nodes = {name(i, j): (44 + i * step, -72 + j * step / np.cos(np.radians(44)), float(rng.uniform(0, 60)))
+             for i in range(3) for j in range(4)}
+    segs = []
+    for i in range(3):
+        for j in range(4):
+            for di, dj, p in ((0, 1, 0.85), (1, 0, 0.85), (1, 1, 0.3)):
+                if i + di < 3 and j + dj < 4 and rng.random() < p:
+                    segs.append((name(i, j), name(i + di, j + dj), {}))
+    return build(nodes, segs)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_any_climbs_at_least_as_much_as_every_other_shape(seed):
+    """Every other shape is a restriction of any (closed or to the same end), so, both proven, any climbs as much."""
+    edges = random_network(seed)
+    budget = float(np.random.default_rng(100 + seed).uniform(2500, 6000))
+    climb = lambda m: sum(round(10 * e["var"]) * c for e, c in zip(edges, m))  # the solver's own units
+
+    def best(shape, ends=None):
+        try:
+            m, _, _, proven = core.solve(edges, ["00"], ends, budget, core.TOPOLOGIES[shape], 300.0, 20, 2, False,
+                                         min_loop_frac=0.25)
+        except core.VertmaxxerError:  # no route of this shape fits
+            return None
+        return climb(m) if proven else None
+
+    for ends, shapes in ((None, [t for t in core.TOPOLOGIES if t not in ("any", "traverse", "repeat")]),
+                         (["23"], ["traverse"])):
+        top = best("any", ends)
+        assert top is not None
+        compared = 0
+        for shape in shapes:
+            c = best(shape, ends)
+            if c is not None:
+                assert top >= c, f"{shape} climbs {c / 20:.1f} m, any {top / 20:.1f} m"
+                compared += 1
+        assert compared >= 1
+
 
 def test_smoothing_leaves_a_steady_grade_alone():
     """A steady climb stays as it is: a turnaround partway up gets the true elevation there, no more. Bumps are still

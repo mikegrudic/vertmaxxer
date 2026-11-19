@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import core
-from .api import TURN_PENALTY_FT, OptionError, VertmaxxerError, find_route, spurify
+from .api import REPEAT_MIN_MI, TURN_PENALTY_FT, OptionError, VertmaxxerError, find_route, spurify
 from .core import M_TO_FT, MI_TO_M
 
 
@@ -146,7 +146,8 @@ FLAGS = {"distance_mi": "--distance", "time_h": "--time", "pace": "--pace", "gap
          "seg_max_m": "--seg-max", "workers": "--workers", "max_road_fraction": "--max-road-fraction",
          "min_loop_frac": "--min-loop-frac", "min_loop_mi": "--min-loop", "trailhead_roads_m": "--trailhead-roads",
          "extra_mi": "--extra", "budget_mi": "--budget", "end_trailheads": "--end-trailheads", "roads_only": "--roads-only",
-         "turn_penalty_ft": "--turn-penalty", "gain_target_ft": "--vert", "both_sides": "--both-sides"}
+         "turn_penalty_ft": "--turn-penalty", "gain_target_ft": "--vert", "both_sides": "--both-sides",
+         "repeat_min_mi": "--repeat-min"}
 
 
 def _cli_message(err):
@@ -259,6 +260,8 @@ def main(argv=None):
     p.add_argument("--minimize", action="store_true",
                    help="find the route that climbs the least, covering at least 98%% of --distance")
     p.add_argument("--min-loop", type=float, help="min length of each loop (miles, or km with --metric; default 1 mi)")
+    p.add_argument("--repeat-min", type=float, metavar="DIST",
+                   help="with --topology repeat, the shortest stretch to lap (miles, or km with --metric; default 0.1 mi)")
     p.add_argument("--min-loop-frac", type=float,
                    help="min length of each loop, as a fraction of the route (default 0.25; 0.75 for loop-spurs)")
     p.add_argument("--max-sac", type=int, choices=range(1, 7), metavar="1-6",
@@ -310,7 +313,9 @@ def main(argv=None):
                        min_loop_frac=a.min_loop_frac,
                        max_sac=a.max_sac,
                        dem=a.dem, smooth_m=_or(a.smooth, 0.0 if a.sicko else 50.0),
-                       seg_max_m=_or(a.seg_max, 50.0 if a.sicko else 100.0 if a.vert is not None else 500.0),
+                       seg_max_m=_or(a.seg_max, 50.0 if a.sicko or a.topology == "repeat"
+                                     else 100.0 if a.vert is not None else 500.0),
+                       repeat_min_mi=REPEAT_MIN_MI if a.repeat_min is None else u.to_mi(a.repeat_min),
                        time_limit_s=a.time_limit,
                        workers=a.workers, verbose=a.verbose,
                        turn_penalty_ft=_or(u.to_ft(a.turn_penalty), 0.0 if a.sicko else TURN_PENALTY_FT),

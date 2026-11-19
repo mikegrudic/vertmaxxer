@@ -46,6 +46,7 @@ outside the area already downloaded, fetches again.
    | `loop-spurs`   | One loop plus out-and-back side trips (the loop at least three-quarters of the route) |
    | `spurred`      | Any closed route with out-and-back side trips |
    | `any`          | Whatever climbs most, as long as no trail is run more than twice |
+   | `repeat`       | Out to one stretch, laps up and down it (two or more), and back; the stretch at least `--repeat-min` |
 
    A route that fits none of these names (from `any`, say) is reported as shape `other`, with its loops and
    turnarounds described.
@@ -104,6 +105,7 @@ By default it plays by the same rules as the published survey:
 | `--both-sides [STREET ...]` | Let a loop, figure-8 or traverse run a street twice, once on each side, but never turn back on it: every street, or only the streets or routes named |
 | `--max-road-fraction F` | At most this share of the distance on roads (default 0.1; 0 for trails only) |
 | `--trailhead-roads M` | Walkable roads around the start, in meters (default 400; 0 for none) |
+| `--repeat-min DIST` | With `--topology repeat`, the shortest stretch to lap (miles, or km with `--metric`; default 0.1 mi). Laps may turn mid-trail, every 50 m |
 | `--turn-penalty GAIN` | Climb a turnaround must be worth, in feet (meters with `--metric`; default 30, 0 for free). Applies to shapes that can turn back mid-trail (`out-and-back`, `any`, ...); higher keeps routes from nipping up short side trips |
 | `--vert GAIN` | Instead of `--distance` or `--time`: the route climbing at least GAIN (feet, meters with `--metric`) with the least grade-adjusted distance. It widens a grade-adjusted budget until the target is reachable, then minimizes within it. Defaults to `--topology any` and turnarounds every 100 m (`--seg-max`); turnarounds cost nothing here. With `--gap` it also prints the time |
 | `--live` | Draw the best route so far in the terminal as the search runs (braille-dot map: route bright, network dim, start ●), redrawn as it improves |

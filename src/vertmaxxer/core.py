@@ -32,6 +32,7 @@ route; only stems and bridges are retraced.
   traverse         point-to-point simple path, to --end or (--end-trailheads) any
                    other trailhead, i.e. any point where a trail meets a paved road open to cars
   any              anything with <= 2 traversals per edge
+  repeat           out to one stretch of at least --repeat-min, then laps up and down it (2 or more)
 The shape of the solved route is classified independently and printed.
 
 When spurs are allowed, long edges are split every --seg-max meters so
@@ -134,6 +135,8 @@ TOPOLOGIES = {
     "loop-spurs": dict(loops=1, spurs=None, start=None, reuse=True),  # one loop plus any out-and-back side trips
     "spurred": dict(loops=None, spurs=None, start=None, reuse=True),  # any closed route with side trips (to summits)
     "any": dict(loops=None, spurs=None, start=None, reuse=True, retrace_loops=True),
+    # Not a solver shape: the way to one stretch, then laps up and down it (api._repeat).
+    "repeat": dict(loops=0, spurs=1, start="stem", reuse=True),
 }
 
 
@@ -1358,7 +1361,11 @@ def assemble(edges, m, start, end):
     if G.number_of_edges() == 0:
         raise VertmaxxerError("Empty route: no edge fits within the budget.")
     walk = nx.eulerian_path(G, source=start, keys=True) if end != start else nx.eulerian_circuit(G, source=start, keys=True)
-    walk = _no_uturns([(u, v, G[u][v][k]["eid"]) for u, v, k in walk])
+    return trace(edges, _no_uturns([(u, v, G[u][v][k]["eid"]) for u, v, k in walk]))
+
+
+def trace(edges, walk):
+    """The track of a walk, a list of (from node, to node, edge index), with its distance and named legs."""
     parts = []
     for u, v, k in walk:
         e = edges[k]

@@ -1281,6 +1281,23 @@ def test_road_run_takes_public_stairs(offline):
     assert r.gain_ft > 150  # Low Street alone climbs 82 ft
 
 
+def test_repeat_laps_the_climb(offline):
+    """Repeats lap one stretch up and down as many times as fit, from the start and back; a stretch shorter than the
+    minimum isn't one."""
+    north = lambda m: (44.0 + m / M_PER_DEG, -72.0)
+    offline(osm([(1, seg(north(0), north(300)), {"highway": "residential", "name": "Hill Street"})]))
+    r = run(north(0), 2, "repeat", roads_only=True)
+    assert r.shape == "repeat" and int(r.details.split()[0]) >= 2
+    turns = np.flatnonzero(np.diff(np.sign(np.diff(r.lat))) != 0)
+    assert len(turns) >= 3  # out, then up and down at least twice
+    # On a steady 5% grade, half of any route climbs: 2 mi can climb at most 1 mi at 5%, 264 ft.
+    raw_ft = np.clip(np.diff(r.z_raw), 0, None).sum() * 3.28084
+    assert 0.9 * 264 < raw_ft <= 264 * 1.01 and r.distance_mi <= 2.0
+    assert (r.lat[0], r.lon[0]) == pytest.approx((r.lat[-1], r.lon[-1]))
+    with pytest.raises(vm.VertmaxxerError, match="No stretch of at least"):
+        run(north(0), 2, "repeat", roads_only=True, repeat_min_mi=0.25)
+
+
 def test_road_run_loop_starts_on_its_own_street_loop(offline):
     """On streets only, a start on a block of streets is on a loop: no walk to a footpath loop elsewhere."""
     foot, P, Q = (44.0, -72.0), (44.0, -72.0 - BLOCK_E / 4), (44.0 - 250 / M_PER_DEG, -72.0 - BLOCK_E / 8)

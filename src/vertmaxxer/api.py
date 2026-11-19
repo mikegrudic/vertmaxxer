@@ -144,6 +144,89 @@ def _route(edges, m, start, end, proven, min_loop, min_loop_frac, heads=None, an
                  z_std=r["z_std"], smooth_m=smooth_m)
 
 
+def _tree_sums(pred, val):
+    """Per row of ``pred`` (shortest-path-tree predecessors, -9999 at roots), the sum of ``val(i, j)`` (an edge's
+    value, vectorized) along the path to each node, by pointer doubling."""
+    cols = np.broadcast_to(np.arange(pred.shape[1]), pred.shape)
+    ok = pred >= 0
+    anc = np.where(ok, pred, cols)
+    acc = np.where(ok, val(np.where(ok, pred, 0), cols), 0.0)
+    for _ in range(int(np.ceil(np.log2(max(pred.shape[1], 2)))) + 1):
+        acc = acc + np.take_along_axis(acc, anc, 1)
+        anc = np.take_along_axis(anc, anc, 1)
+    return acc
+
+
+def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m):
+    """Repeats: from a start, the way to a stretch at least ``min_m`` long, two or more laps up and down it, and
+    back; the most climbing within ``budget`` (grade-adjusted m with ``gap``, else m). Each stretch is the cheapest
+    way between its ends."""
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra
+
+    cost = lambda e: sum(e["gap"]) if gap else 2 * e["length"]  # there and back
+    nodes = sorted({n for e in edges for n in (e["u"], e["v"])}, key=str)
+    idx = {n: i for i, n in enumerate(nodes)}
+    n = len(nodes)
+    pick = {}  # the cheapest of parallel edges
+    for k, e in enumerate(edges):
+        key = frozenset((idx[e["u"]], idx[e["v"]]))
+        if len(key) == 2 and (key not in pick or cost(e) < cost(edges[pick[key]])):
+            pick[key] = k
+    pairs = [(i, j, k) for key, k in pick.items() for i, j in (tuple(key), tuple(key)[::-1])]
+    I, J, K = (np.array(x) for x in zip(*pairs))
+    W = csr_matrix((np.maximum([cost(edges[k]) for k in K], 1e-9), (I, J)), shape=(n, n))
+    order = np.argsort(I * n + J)
+    keys = (I * n + J)[order]
+    vals = {f: np.array([edges[k][f] for k in K])[order] for f in ("var", "length")}
+    var = lambda i, j: vals["var"][np.searchsorted(keys, i * n + j)]
+    length = lambda i, j: vals["length"][np.searchsorted(keys, i * n + j)]
+
+    best = (-1.0,)
+    for st in starts:
+        s = idx[st]
+        dA, pA = dijkstra(W, indices=[s], return_predecessors=True, limit=budget)
+        vA = _tree_sums(pA, var)[0]
+        cand = np.flatnonzero(np.isfinite(dA[0]))
+        for chunk in np.array_split(cand, max(1, len(cand) // 256)):
+            room = budget - dA[0, chunk]
+            D, P = dijkstra(W, indices=chunk, return_predecessors=True, limit=room.max() / 2)
+            V, L = _tree_sums(P, var), _tree_sums(P, length)
+            ok = np.isfinite(D) & (D > 0) & (L >= min_m)
+            laps = np.where(ok, np.floor(room[:, None] / np.where(ok, D, 1.0)), 0.0)
+            ok &= laps >= 2
+            if not ok.any():
+                continue
+            score = np.where(ok, laps * V + vA[chunk][:, None], -1.0)
+            r, t = np.unravel_index(int(np.argmax(score)), score.shape)
+            if score[r, t] > best[0]:
+                best = (score[r, t], s, pA[0], chunk[r], P[r], t, int(laps[r, t]))
+    if best[0] < 0:
+        raise VertmaxxerError(f"No stretch of at least {core.show_d(min_m)} fits two laps up and down within the "
+                              "budget; lower the minimum repeat length or raise the budget")
+    _, s, pA, b, pB, t, laps = best
+
+    def path(pred, a, z):  # node indices from a to z
+        out = [z]
+        while out[-1] != a:
+            out.append(pred[out[-1]])
+        return out[::-1]
+
+    way, lap = path(pA, s, b), path(pB, b, t)
+    seq = way + (lap[1:] + lap[::-1][1:]) * laps + way[::-1][1:]
+    walk = [(nodes[i], nodes[j], pick[frozenset((i, j))]) for i, j in zip(seq, seq[1:])]
+    r = core.trace(edges, walk)
+    lap_m = sum(edges[pick[frozenset(p)]]["length"] for p in zip(lap, lap[1:]))
+    lap_up = sum(edges[pick[frozenset(p)]]["var"] for p in zip(lap, lap[1:]))
+    way_m = sum(edges[pick[frozenset(p)]]["length"] for p in zip(way, way[1:]))
+    details = f"{laps} laps up and down {core.show_d(lap_m)}, climbing {core.show_z(lap_up)} each"
+    if way_m >= 16:
+        details += f"; {core.show_d(way_m)} each way to it"
+    return Route(lat=r["lat"], lon=r["lon"], z=r["z"], z_raw=r["z_raw"], dist=r["dist"], legs=r["legs"],
+                 shape="repeat", details=details, proven=False, edges=edges, anchors=anchors, z_std=r["z_std"],
+                 smooth_m=smooth_m)
+
+
 def _walk_to_trails(edges, start, max_m):
     """Ids of the road edges on the shortest walks from ``start`` to each trail network with at least
     MIN_TRAIL_NET of trail within ``max_m``: from a start in town, the ways to the trails."""
@@ -199,6 +282,7 @@ def _nearer_street(osm, point, min_path_m=100.0):
 TIME_LIMITS = {"figure-8": 600.0, "dumbbell": 600.0, "double-lollipop": 600.0}  # s; others 120: two loops are hard
 ACCESS_MAX_M = 1609.344  # how far a loop-shaped route may walk out to its loop
 TURN_PENALTY_FT = 30.0  # the default climb a turnaround must be worth
+REPEAT_MIN_MI = 0.1  # shortest stretch a repeat route laps
 
 
 def _collapse_parallel(edges, short_m=100.0):
@@ -424,7 +508,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                road_time_frac=None, ways=None, closures=(), any_end=False, minimize=False, min_loop_mi=1.0,
                min_loop_frac=None, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
                workers=8, verbose=False, marked_only=False, primary_roads=False, turn_penalty_ft=TURN_PENALTY_FT,
-               on_route=None, gain_target_ft=None, both_sides=False, _target_gain_m=None):
+               on_route=None, gain_target_ft=None, both_sides=False, repeat_min_mi=REPEAT_MIN_MI, _target_gain_m=None):
     """The route with the most climbing (or with ``minimize``, the least) from ``start``.
 
     ``start`` is (lat, lon), or a list of them to let the solver pick. ``distance_mi`` is the most the route may
@@ -447,6 +531,9 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     grade-adjusted distance: a search over growing grade-adjusted budgets. ``seg_max_m`` defaults to 100 for it (500
     otherwise).
 
+    ``topology="repeat"``: laps up and down one stretch at least ``repeat_min_mi`` long, the way to it run out and
+    back; found by enumeration, not the solver (``seg_max_m`` defaults to 50 for it, so laps may end mid-trail).
+
     ``on_route(edges, m, gain_m, bound_m, elapsed_s, start, final=False)``, if given, is called with each better
     route the search finds (``m`` counts the runs of each of ``edges``), and the final one: e.g. a ``live.LiveMap``.
 
@@ -458,7 +545,11 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     if min_loop_frac is None:  # a spurred loop is mostly loop, its side trips short
         min_loop_frac = LOOP_SPURS_MIN_LOOP_FRAC if topology == "loop-spurs" else 0.25
     if seg_max_m is None:  # turnaround spacing: finer for a gain target, where it's distance wasted
-        seg_max_m = 100.0 if _target_gain_m is not None else 500.0
+        seg_max_m = 50.0 if topology == "repeat" else 100.0 if _target_gain_m is not None else 500.0
+    if topology == "repeat" and (minimize or _target_gain_m is not None):
+        raise OptionError("repeat routes take a distance or a time, not minimize or a gain target")
+    if not (repeat_min_mi >= 0 and math.isfinite(repeat_min_mi)):
+        raise OptionError("repeat_min_mi must be 0 or more")
     if time_limit_s is None:
         time_limit_s = TIME_LIMITS.get(topology, 120.0)
     for name, x in dict(distance_mi=distance_mi, time_h=time_h, pace=pace, gap=gap, time_limit_s=time_limit_s,
@@ -606,6 +697,9 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     if budget_flat is not None:
         for e in edges:
             e["cost"] = sum(e["gap"]) / 2
+    if topology == "repeat":  # short stubs and side-by-side ways are fine here: laps are at least repeat_min_mi
+        return _repeat(edges, starts, budget_flat or budget, budget_flat is not None, repeat_min_mi * MI_TO_M,
+                       anchors, smooth_m)
     if shape["spurs"] != 0:
         edges = _tidy(edges, set(starts) | set(ends or ()))
 

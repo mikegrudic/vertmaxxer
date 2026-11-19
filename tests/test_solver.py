@@ -148,3 +148,9 @@ def test_access_path_edges_stay_out_of_the_route():
     k = next(i for i, e in enumerate(edges) if e["names"][0] == "EG")
     m, *_ = core.solve(edges, ["A"], None, 12000, core.TOPOLOGIES["loop"], 0.0, 10, 1, False, start_avoid=[[k]])
     assert m[k] == 0
+
+
+def test_gap_factor_eases_steadily_from_the_steepest_descents():
+    """Downhill, the effort falls steadily from the steepest grades in the table to the easiest (about -10%)."""
+    f = core.gap_factor(np.linspace(-34.5, -12.0, 500))
+    assert np.all(np.diff(f) <= 1e-9)

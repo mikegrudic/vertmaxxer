@@ -827,15 +827,28 @@ def _get(url, params=None):
 
 def _smooth(z, s, length):
     """Forward-backward single-pole IIR along distance ``s`` (any spacing), then pinned to the raw
-    endpoint values so that a node's elevation is the same on every edge touching it."""
+    endpoint values so that a node's elevation is the same on every edge touching it. The profile is first
+    extended past each end by point reflection, as scipy's filtfilt does, so a steady grade passes through
+    unchanged instead of being bent at the ends (and tilted by the pinning)."""
     if length <= 0 or len(z) < 3:
         return z.copy()
-    alpha = 1.0 - np.exp(-np.diff(s) / length)
-    y = z.astype(float)
+    S, Z, lo = s.astype(float), z.astype(float), 0
+    for _ in range(12):  # each round triples the extent; 12 covers any edge longer than ~1 mm
+        if S[0] <= s[0] - 4 * length and S[-1] >= s[-1] + 4 * length or S[-1] <= S[0]:
+            break
+        S = np.concatenate([2 * S[0] - S[:0:-1], S, 2 * S[-1] - S[-2::-1]])
+        Z = np.concatenate([2 * Z[0] - Z[:0:-1], Z, 2 * Z[-1] - Z[-2::-1]])
+        lo = (len(S) - len(s)) // 2
+    keep = (S >= s[0] - 4 * length) & (S <= s[-1] + 4 * length)
+    keep[lo:lo + len(s)] = True
+    S, Z, lo = S[keep], Z[keep], int(np.sum(keep[:lo]))
+    alpha = 1.0 - np.exp(-np.diff(S) / length)
+    y = Z
     for i in range(1, len(y)):
         y[i] = alpha[i - 1] * y[i] + (1 - alpha[i - 1]) * y[i - 1]
     for i in range(len(y) - 2, -1, -1):
         y[i] = alpha[i] * y[i] + (1 - alpha[i]) * y[i + 1]
+    y = y[lo:lo + len(s)]
     return y + np.interp(s, [s[0], s[-1]], [z[0] - y[0], z[-1] - y[-1]])
 
 

@@ -154,3 +154,14 @@ def test_gap_factor_eases_steadily_from_the_steepest_descents():
     """Downhill, the effort falls steadily from the steepest grades in the table to the easiest (about -10%)."""
     f = core.gap_factor(np.linspace(-34.5, -12.0, 500))
     assert np.all(np.diff(f) <= 1e-9)
+
+
+
+def test_smoothing_leaves_a_steady_grade_alone():
+    """A steady climb stays as it is: a turnaround partway up gets the true elevation there, no more. Bumps are still
+    smoothed away."""
+    s = np.linspace(0, 300, 31)
+    assert np.abs(core._smooth(0.05 * s, s, 50.0) - 0.05 * s).max() < 0.1
+    bumpy = 0.05 * s + np.where(np.arange(31) % 2, 1.0, -1.0)
+    y = core._smooth(bumpy, s, 50.0)
+    assert np.abs(np.diff(y)).sum() < 0.5 * np.abs(np.diff(bumpy)).sum()

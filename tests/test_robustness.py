@@ -1406,6 +1406,23 @@ def test_dumbbell_search_starts_from_a_first_route(offline, monkeypatch):
     assert got[-1]["hint"] is not None and r.shape == "dumbbell"
 
 
+def test_lane_gate_drives_are_closed():
+    """Both private drives off Lane Gate Road by Moffatt Road are closed end to end."""
+    closed = core.load_closures(sorted(core.CLOSURES_DIR.glob("*.json")))
+    drives = json.load(open(core.CLOSURES_DIR / "lane_gate_drives_2026-11.json"))["closed_segments"]
+    assert len(drives) == 31 and all(frozenset(s) in closed for s in drives)
+    assert drives[3][1] == 261510810  # the Lane Gate / Moffatt junction
+
+
+def test_quail_run_is_closed_and_lane_gate_heights_open():
+    """Quail Run is gated off end to end; Lane Gate Heights, a shared drive to three houses, stays open."""
+    closed = core.load_closures(sorted(core.CLOSURES_DIR.glob("*.json")))
+    quail = json.load(open(core.CLOSURES_DIR / "quail_run_2026-12.json"))["closed_segments"]
+    assert len(quail) == 11 and all(frozenset(s) in closed for s in quail)
+    assert quail[0][0] == 261549766 and quail[-1][1] == 261549782
+    assert not {261536563, 261536573} & {n for s in closed for n in s}  # Lane Gate Heights' ends
+
+
 def test_disused_undercliff_branch_is_closed():
     """The disused branch is closed end to end; the Undercliff Trail it leaves and rejoins isn't."""
     closed = core.load_closures(sorted(core.CLOSURES_DIR.glob("*.json")))

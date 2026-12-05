@@ -1540,8 +1540,8 @@ def test_street_or_trail_start_by_distance_to_the_line():
 
 
 def test_trail_start_names_the_nearer_path_it_passed_over(offline, capsys):
-    """On the footway, off the street: a trail start, put on the park's network 185 m north (the most nodes within
-    reach), and the log says which nearer path it passed over."""
+    """On the footway, off the street: a trail start, put on the park's network 185 m north (the nearest with a mile
+    of trail), and the log says which nearer path it passed over."""
     offline(street_by_a_park())
     with pytest.raises(vm.VertmaxxerError, match="Stopped"):  # only the snap matters here
         run(near(15, 1), 1.5, "out-and-back", stop=lambda: True)
@@ -1549,7 +1549,7 @@ def test_trail_start_names_the_nearer_path_it_passed_over(offline, capsys):
     assert snapped_m(out) == [185] and "(Long Trail), in a trail network of 40 nodes" in out
     assert "footway 1 m away, in a network of 4 nodes" in out
     core.build_graph(street_by_a_park(), True, None, [near(-10)])  # 210 m from the park: a warning says why
-    assert "the most nodes within 500 m; footway 15 m away is in one with fewer" in capsys.readouterr().err
+    assert "1.00 mi of trail; footway 15 m away is in one with less" in capsys.readouterr().err
 
 
 def test_road_time_cap_keeps_the_walk_from_a_street_start(offline):
@@ -1558,3 +1558,73 @@ def test_road_time_cap_keeps_the_walk_from_a_street_start(offline):
     for start in (near(0), near(-2, -96)):  # mid-block, and at the block's end
         r = run(start, 1.5, "out-and-back", road_time_frac=0.2)
         assert core._haversine(r.lat[0], r.lon[0], *start) < 10 and r.distance_mi > 1
+
+
+def trail(p, q, step_m):
+    """Points from p to q about ``step_m`` apart."""
+    n = max(1, round(float(core._haversine(*p, *q)) / step_m))
+    return [(p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])) for f in np.linspace(0, 1, n + 1)]
+
+
+def ring(sw, km, step_m):
+    """A square loop ``km`` on a side from its SW corner, nodes about ``step_m`` apart."""
+    c = square(sw, km)
+    return [p for a, b in zip(c, c[1:] + c[:1]) for p in trail(a, b, step_m)[:-1]] + [c[0]]
+
+
+def test_trail_start_stays_on_a_nearer_network_of_a_few_miles(offline, capsys):
+    """A click on the footway of a 2.5 mi network mapped with nodes 100 m apart, 29 m from a street, and across it
+    a bigger network (3.7 mi, nodes 10 m apart) 220 m off: a trail start, and it stays where it is."""
+    data = osm([(1, ring(near(0, -500), 1.0, 100), {"highway": "footway"}),
+                (2, ring(near(-1720, -750), 1.5, 10), {"highway": "footway", "name": "Overlook Path"}),
+                (3, [near(-29, -300), near(-29, 300)], {"highway": "residential", "name": "Oak Street"})])
+    assert not api._nearer_street(data, near(0))
+    offline(data)
+    with pytest.raises(vm.VertmaxxerError, match="Stopped"):  # only the snap matters here
+        run(near(0), 3, "loop", stop=lambda: True)
+    out = capsys.readouterr().out
+    assert snapped_m(out) == [0] and "(footway), in a trail network of 40 nodes (2.49 mi)" in out
+    assert "passed over" not in out
+
+
+@pytest.mark.parametrize("step_m", [40, 2])  # the stub with fewer nodes than the network over a mile, or more
+def test_trail_start_passes_over_a_nearer_stub_under_a_mile(capsys, step_m):
+    """An 800 m dead-end path at the click, and a 2.5 mi loop 150 m north: the start goes on the loop."""
+    data = osm([(1, trail(near(0), near(0, -800), step_m), {"highway": "path"}),
+                (2, ring(near(150, -500), 1.0, 100), PATH)])
+    core.build_graph(data, True, None, [near(0)])
+    out = capsys.readouterr().out
+    assert snapped_m(out) == [150] and "(Long Trail), in a trail network of 40 nodes" in out
+    assert "passed over path 0 m away" in out and "under 1.00 mi of trail" in out
+
+
+def test_with_no_mile_of_trail_in_reach_the_most_nodes_wins(capsys):
+    """Within 500 m, a 0.5 km path at the click and a 0.8 km one (more nodes) 200 m north; a 2.5 mi loop lies
+    700 m south, out of reach. The start goes on the path with the most nodes, as when no network was measured."""
+    data = osm([(1, trail(near(0, -250), near(0, 250), 100), {"highway": "path"}),
+                (2, trail(near(200, -400), near(200, 400), 10), {"highway": "path", "name": "Ridge Path"}),
+                (3, ring(near(-1700, -500), 1.0, 100), PATH)])
+    core.build_graph(data, True, None, [near(0)])
+    out = capsys.readouterr().out
+    assert snapped_m(out) == [200] and "(Ridge Path), in a trail network of 81 nodes" in out
+    assert "the one with the most nodes within 500 m has 81 (0.50 mi), none with 1.00 mi of trail" in out
+
+
+def test_trail_network_is_measured_as_the_search_will_use_it(capsys):
+    """A 1 km piece of trail cut off by a 30 m gap in the mapping from 2 km more of it counts as 3 km of trail; a
+    loop's unmarked sides don't count when marked_only leaves them out. Another 2.5 mi loop lies 300 m north,
+    mapped with nodes 500 m apart."""
+    other = (9, ring(near(300, -500), 1.0, 500), {"highway": "path", "name": "North Loop"})
+    piece = osm([(1, trail(near(0, -500), near(0, 500), 100), PATH), (2, trail(near(0, 530), near(0, 2530), 10), PATH),
+                 other])
+    core.build_graph(piece, True, None, [near(0)])
+    assert snapped_m(capsys.readouterr().out) == [0]
+    c = square(near(0, -500))
+    sides = zip(c[1:], c[2:] + c[:1])  # all but the south side, through the click
+    marked = osm([(1, trail(c[0], c[1], 100), PATH), other]
+                 + [(2 + k, trail(p, q, 100), dict(PATH, informal="yes")) for k, (p, q) in enumerate(sides)])
+    core.build_graph(marked, True, None, [near(0)])
+    assert snapped_m(capsys.readouterr().out) == [0]
+    core.build_graph(marked, True, None, [near(0)], marked_only=True)
+    out = capsys.readouterr().out
+    assert snapped_m(out) == [300] and "(North Loop)" in out and "under 1.00 mi of trail" in out

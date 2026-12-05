@@ -710,8 +710,19 @@ def prune(edges, budget, starts, ends, partial=False):
 
 
 def _reversed(e):
-    return dict(e, u=e["v"], v=e["u"], latlon=e["latlon"][::-1], names=e["names"][::-1], roadpt=e["roadpt"][::-1],
-                flatpt=_flatpt(e)[::-1], streetpt=_streetpt(e)[::-1])
+    return dict(e, u=e["v"], v=e["u"], latlon=e["latlon"][::-1], names=_seg_rev(e["names"]),
+                roadpt=_seg_rev(e["roadpt"]), flatpt=_seg_rev(_flatpt(e)), streetpt=_seg_rev(_streetpt(e)))
+
+
+# names, roadpt, flatpt and streetpt describe segments: element i is the segment leaving point i, and the last
+# element repeats the last segment. Reversing or joining edges has to keep each value with its own segment, or a
+# short bridge takes the flag of the road it was joined to.
+def _seg_rev(x):
+    return np.concatenate([x[-2::-1], x[:1]])
+
+
+def _seg_join(x, y):
+    return np.concatenate([x[:-1], y])
 
 
 def _flatpt(e):
@@ -742,10 +753,10 @@ def contract(edges, keep):
         k, next_id = next_id, next_id + 1
         alive[k] = dict(
             u=a["u"], v=b["v"], latlon=np.vstack([a["latlon"], b["latlon"][1:]]),
-            names=np.concatenate([a["names"], b["names"][1:]]),
-            roadpt=np.concatenate([a["roadpt"], b["roadpt"][1:]]),
-            flatpt=np.concatenate([_flatpt(a), _flatpt(b)[1:]]),
-            streetpt=np.concatenate([_streetpt(a), _streetpt(b)[1:]]),
+            names=_seg_join(a["names"], b["names"]),
+            roadpt=_seg_join(a["roadpt"], b["roadpt"]),
+            flatpt=_seg_join(_flatpt(a), _flatpt(b)),
+            streetpt=_seg_join(_streetpt(a), _streetpt(b)),
             length=a["length"] + b["length"], road=a["road"] or b["road"],
             sides=a.get("sides", False) and b.get("sides", False),
         )
@@ -934,9 +945,11 @@ def add_elevation(edges, smoothing_length, source):
     for e in edges:
         lat, lon = e["latlon"].T
         s = np.concatenate([[0.0], np.cumsum(_haversine(lat[:-1], lon[:-1], lat[1:], lon[1:]))])
-        keep = np.concatenate([[True], np.diff(s) > 0])
-        s, lat, lon, names, roadpt = s[keep], lat[keep], lon[keep], e["names"][keep], e["roadpt"][keep]
-        flat, street = _flatpt(e)[keep], _streetpt(e)[keep]
+        nonzero = np.diff(s) > 0
+        keep = np.concatenate([[True], nonzero])
+        at = np.concatenate([np.flatnonzero(nonzero), [len(s) - 1]])  # where each kept segment starts, and the end
+        s, lat, lon, names, roadpt = s[keep], lat[keep], lon[keep], e["names"][at], e["roadpt"][at]
+        flat, street = _flatpt(e)[at], _streetpt(e)[at]
         n = max(1, math.ceil(s[-1] / RESAMPLE_M))
         si = np.union1d(np.linspace(0, s[-1], n + 1), s)
         e["lat"], e["lon"] = np.interp(si, s, lat), np.interp(si, s, lon)

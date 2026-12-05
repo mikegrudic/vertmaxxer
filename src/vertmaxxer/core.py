@@ -39,6 +39,7 @@ When spurs are allowed, long edges are split every --seg-max meters so
 turnarounds can fall mid-trail.
 """
 
+import functools
 import hashlib
 import io
 import json
@@ -105,6 +106,9 @@ FETCH_PAD_M = 1000.0  # downloads reach this much further than asked, for reuse 
 GAP_M = 10.0  # join a trail's dead end to another trail this close: an OSM digitizing gap
 GAP_SAME_NAME_M = 50.0  # ... or to a trail of the same name this close
 GAP_TABLE = Path(__file__).parent / "data" / "strava_GAP_table.dat"
+# A runner's own GAP tables, used in place of Strava's: road_gap_table.dat and trail_gap_table.dat here, or
+# gap_table.dat for whichever of those is missing.
+USER_GAP_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vertmaxxer"
 MIN_TRAIL_NET = 1609.344  # m of connected trail for a network's road crossings to count as access points
 ROAD_GAP_MIN = 0.75  # lowest Strava GAP factor on a plausible road grade; bounds road distance from road time
 HEADERS = {"User-Agent": "vertmaxxer/0.1 (github.com/mikegrudic/vertmaxxer)"}  # the fr mirror refuses some words
@@ -140,12 +144,69 @@ TOPOLOGIES = {
 }
 
 
-def gap_factor(grade_percent):
-    """Strava grade-adjusted-pace factor (time per meter relative to flat), from the gap calculator's table."""
-    if not hasattr(gap_factor, "table"):
-        gap_factor.table = np.loadtxt(GAP_TABLE).T
-    g, f = gap_factor.table
+def gap_model_paths(model=None):
+    """The (road, trail) table files of a GAP model. ``model`` is one file for both or a (road, trail) pair of
+    them, "strava" standing for Strava's table; None takes the runner's own tables (USER_GAP_DIR), or Strava's."""
+    if model is None:
+        own = lambda name: next((p for p in (USER_GAP_DIR / name, USER_GAP_DIR / "gap_table.dat") if p.exists()),
+                                GAP_TABLE)
+        return own("road_gap_table.dat"), own("trail_gap_table.dat")
+    pair = (model, model) if isinstance(model, (str, Path)) else tuple(model)
+    if len(pair) != 2:
+        raise OptionError("gap_model takes one table for roads and trails alike, or one for each")
+    return tuple(GAP_TABLE if m == "strava" else Path(m).expanduser() for m in pair)
+
+
+@functools.lru_cache(maxsize=None)
+def _read_gap(path):
+    """Grades (percent, ascending) and factors from the first two columns of a table file."""
+    try:
+        t = np.loadtxt(path, ndmin=2)[:, :2]
+    except (OSError, ValueError, IndexError) as err:
+        raise OptionError(f"can't read the GAP table {path}: {err}") from None
+    g, f = t[np.argsort(t[:, 0])].T if t.shape == (len(t), 2) else ([], [])
+    if len(g) < 2 or not (np.all(np.isfinite(t)) and np.all(f > 0) and np.all(np.diff(g) > 0)):
+        raise OptionError(f"the GAP table {path} needs two columns, grade (%) and factor, with at least two "
+                          "different grades and factors above 0")
+    return g, f
+
+
+@functools.lru_cache(maxsize=None)
+def gap_table(path=GAP_TABLE):
+    """(grades in percent, factors) of a GAP table: time per meter relative to flat, by grade. Beyond its own
+    grades, a table other than Strava's follows Strava's curve, scaled to meet it at each end."""
+    g, f = _read_gap(path)
+    if path == GAP_TABLE:
+        return g, f
+    sg, sf = _read_gap(GAP_TABLE)
+    lo, hi = sg < g[0], sg > g[-1]
+    return (np.r_[sg[lo], g, sg[hi]],
+            np.r_[sf[lo] * f[0] / np.interp(g[0], sg, sf), f, sf[hi] * f[-1] / np.interp(g[-1], sg, sf)])
+
+
+def gap_note(paths):
+    """Lines naming the (road, trail) GAP table files, and the grades each covers."""
+    def note(path):
+        if path == GAP_TABLE:
+            return "Strava's"
+        g, sg = _read_gap(path)[0], _read_gap(GAP_TABLE)[0]
+        beyond = "; beyond them, Strava's curve scaled to match" if g[0] > sg[0] or g[-1] < sg[-1] else ""
+        return f"{Path(path).resolve()} (grades {g[0]:+g}% to {g[-1]:+g}%{beyond})"
+    if paths[0] == paths[1]:
+        return f"GAP model: {note(paths[0])}"
+    return f"GAP model on roads: {note(paths[0])}\nGAP model on trails: {note(paths[1])}"
+
+
+def gap_factor(grade_percent, table=None):
+    """Grade-adjusted-pace factor (time per meter relative to flat) from a gap_table; Strava's by default."""
+    g, f = table or gap_table()
     return np.interp(grade_percent, g, f)
+
+
+def surface_gap_factor(grade_percent, street, tables=None):
+    """gap_factor from a (road, trail) pair of gap_tables: the road table where ``street``."""
+    road, trail = tables or (None, None)
+    return np.where(street, gap_factor(grade_percent, road), gap_factor(grade_percent, trail))
 
 
 def _haversine(lat1, lon1, lat2, lon2):
@@ -646,11 +707,16 @@ def prune(edges, budget, starts, ends, partial=False):
 
 def _reversed(e):
     return dict(e, u=e["v"], v=e["u"], latlon=e["latlon"][::-1], names=e["names"][::-1], roadpt=e["roadpt"][::-1],
-                flatpt=_flatpt(e)[::-1])
+                flatpt=_flatpt(e)[::-1], streetpt=_streetpt(e)[::-1])
 
 
 def _flatpt(e):
     return e.get("flatpt", np.zeros(len(e["latlon"]), bool))
+
+
+def _streetpt(e):
+    """Per point: on a road. Unlike ``roadpt``, also where the road is free of the road limits."""
+    return e.get("streetpt", e["roadpt"])
 
 
 def contract(edges, keep):
@@ -675,6 +741,7 @@ def contract(edges, keep):
             names=np.concatenate([a["names"], b["names"][1:]]),
             roadpt=np.concatenate([a["roadpt"], b["roadpt"][1:]]),
             flatpt=np.concatenate([_flatpt(a), _flatpt(b)[1:]]),
+            streetpt=np.concatenate([_streetpt(a), _streetpt(b)[1:]]),
             length=a["length"] + b["length"], road=a["road"] or b["road"],
             sides=a.get("sides", False) and b.get("sides", False),
         )
@@ -865,12 +932,12 @@ def add_elevation(edges, smoothing_length, source):
         s = np.concatenate([[0.0], np.cumsum(_haversine(lat[:-1], lon[:-1], lat[1:], lon[1:]))])
         keep = np.concatenate([[True], np.diff(s) > 0])
         s, lat, lon, names, roadpt = s[keep], lat[keep], lon[keep], e["names"][keep], e["roadpt"][keep]
-        flat = _flatpt(e)[keep]
+        flat, street = _flatpt(e)[keep], _streetpt(e)[keep]
         n = max(1, math.ceil(s[-1] / RESAMPLE_M))
         si = np.union1d(np.linspace(0, s[-1], n + 1), s)
         e["lat"], e["lon"] = np.interp(si, s, lat), np.interp(si, s, lon)
         seg = np.clip(np.searchsorted(s, si, side="right") - 1, 0, len(s) - 2)
-        e["names"], e["roadpt"] = names[seg], roadpt[seg]
+        e["names"], e["roadpt"], e["streetpt"] = names[seg], roadpt[seg], street[seg]
         e["z_raw"] = _bridge_over(dem(e["lat"], e["lon"]), si, flat[seg])
         e["z"] = _smooth(e["z_raw"], si, smoothing_length)
         e["z_std"] = e["z"] if smoothing_length == REPORT_SMOOTH_M else _smooth(e["z_raw"], si, REPORT_SMOOTH_M)
@@ -897,8 +964,9 @@ def _bridge_over(z, s, off_ground):
     return z
 
 
-def subdivide(edges, seg_max):
-    """Split edges into pieces of at most ``seg_max`` meters (None: no splitting) and compute each piece's sum |dz|."""
+def subdivide(edges, seg_max, gap=None):
+    """Split edges into pieces of at most ``seg_max`` meters (None: no splitting) and compute each piece's sum |dz|,
+    and its grade-adjusted length by the ``gap`` (road, trail) tables (Strava's by default)."""
     out = []
     for k, e in enumerate(edges):
         npts = len(e["s"])
@@ -911,7 +979,7 @@ def subdivide(edges, seg_max):
                 u=e["u"] if p == 0 else ("split", k, p),
                 v=e["v"] if p == pieces - 1 else ("split", k, p + 1),
                 lat=e["lat"][sl], lon=e["lon"][sl], z_raw=e["z_raw"][sl], z=e["z"][sl], z_std=e.get("z_std", e["z"])[sl], names=e["names"][sl],
-                roadpt=e["roadpt"][sl],
+                roadpt=e["roadpt"][sl], streetpt=_streetpt(e)[sl],
                 length=e["length"] * (e["s"][i1] - e["s"][i0]) / e["s"][-1], road=e["road"],
                 sides=e.get("sides", False),
             ))
@@ -920,7 +988,8 @@ def subdivide(edges, seg_max):
         # Grade-adjusted time (in flat-equivalent meters) each way, overall and on road.
         ds = _haversine(e["lat"][:-1], e["lon"][:-1], e["lat"][1:], e["lon"][1:])
         grade = 100 * np.diff(e["z"]) / np.maximum(ds, 1e-6)
-        fwd, rev = ds * gap_factor(grade), ds * gap_factor(-grade)
+        street = e["streetpt"][:-1]
+        fwd, rev = ds * surface_gap_factor(grade, street, gap), ds * surface_gap_factor(-grade, street, gap)
         road = e["roadpt"][:-1]
         e["gap"] = (float(fwd.sum()), float(rev.sum()))
         e["gap_road"] = (float(fwd[road].sum()), float(rev[road].sum()))
@@ -1371,9 +1440,10 @@ def trace(edges, walk):
         e = edges[k]
         sl = slice(None) if e["u"] == u else slice(None, None, -1)
         parts.append({key: e[key][sl] for key in ("lat", "lon", "z_raw", "z", "names")})
+        parts[-1]["street"] = _streetpt(e)[sl]
         parts[-1]["z_std"] = e.get("z_std", e["z"])[sl]  # edges built without it: the search's own elevation
     route = {key: np.concatenate([parts[0][key]] + [p[key][1:] for p in parts[1:]])
-             for key in ("lat", "lon", "z_raw", "z", "z_std", "names")}
+             for key in ("lat", "lon", "z_raw", "z", "z_std", "names", "street")}
     step = _haversine(route["lat"][:-1], route["lon"][:-1], route["lat"][1:], route["lon"][1:])
     route["dist"] = np.concatenate([[0.0], np.cumsum(step)])
     legs = []

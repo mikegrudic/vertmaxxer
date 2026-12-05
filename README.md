@@ -93,6 +93,7 @@ By default it plays by the same rules as the published survey:
 |--------|--------------|
 | `--time H:MM --gap M:SS` | A time budget at a grade-adjusted pace per mile, instead of `--distance` (see below) |
 | `--time H:MM --pace M:SS` | A time budget at a plain pace per mile: the same as `--distance` time ÷ pace |
+| `--gap-model FILE [TRAIL_FILE]` | The grade-adjusted pace model: your own table (see below), or `strava` for Strava's; give two for roads, then trails. Default: your tables in `~/.config/vertmaxxer` if they exist, else Strava's |
 | `--metric` / `--imperial` | Kilometers and meters (distances, `--pace` and `--gap` per km, and all output), or miles and feet. The choice is saved (in `~/.config/vertmaxxer/settings.json`) and applies to later runs of both commands until changed |
 | `-o FILE.gpx` | Where to write the route (default `vertmaxxer.gpx`) |
 | `--plot FILE.png` | Also draw a map and elevation profile |
@@ -135,6 +136,18 @@ It prints the route's grade-adjusted distance and time, and for a loop the time 
 doesn't choose a direction for a stretch run once, so it charges the average of the two directions; a loop's
 time in the direction you run it can differ from that by a few percent. GAP is a running model: on very steep
 or technical trail, expect to be slower than it says.
+
+To use your own model in place of Strava's, save it as `~/.config/vertmaxxer/gap_table.dat` (or name a file with
+`--gap-model`): a text table whose first two columns are grade in percent and the pace factor relative to flat
+(1.5 means half again as long per mile), with `#` comments. Each run that uses it says so; `--gap-model strava`
+goes back to Strava's. Steeper than your table reaches, the factor follows Strava's curve, scaled to meet your
+table at each end.
+
+Roads and trails can have a table each: `road_gap_table.dat` and `trail_gap_table.dat` in the same folder (or
+`--gap-model ROAD_FILE TRAIL_FILE`). Streets cost by the road table and everything else (paths, tracks, steps) by
+the trail table; `gap_table.dat` stands in for whichever is missing. Both are relative to the one `--gap` pace,
+so a trail table that is 1 on the flat prices flat trail like flat road: scale its factors up if trail is slower
+for you.
 
 ### Reading the result
 

@@ -36,6 +36,8 @@ class Route:
     anchors: list = field(default=None, repr=False)
     z_std: np.ndarray = None
     smooth_m: float = core.REPORT_SMOOTH_M
+    street: np.ndarray = field(default=None, repr=False)  # per point: on a road
+    gap_tables: tuple = field(default=None, repr=False)  # (road, trail) core.gap_tables (None: Strava's)
 
     @property
     def distance_mi(self):
@@ -51,10 +53,11 @@ class Route:
         return float(np.sum(np.maximum(0, np.diff(self.z_raw))) * M_TO_FT)
 
     def flat_mi(self, reverse=False):
-        """Grade-adjusted (flat-equivalent) distance in this route's direction, or the reverse (Strava's GAP model)."""
+        """Grade-adjusted (flat-equivalent) distance in this route's direction, or the reverse, by its GAP model."""
         ds = core._haversine(self.lat[:-1], self.lon[:-1], self.lat[1:], self.lon[1:])
         grade = 100 * np.diff(self.z) / np.maximum(ds, 1e-6)
-        return float(np.sum(ds * core.gap_factor(-grade if reverse else grade)) / MI_TO_M)
+        street = True if self.street is None else self.street[:-1]
+        return float(np.sum(ds * core.surface_gap_factor(-grade if reverse else grade, street, self.gap_tables)) / MI_TO_M)
 
     @property
     def closed(self):
@@ -123,7 +126,7 @@ def _least_gap_for(args):
 
 
 def _route(edges, m, start, end, proven, min_loop, min_loop_frac, heads=None, anchors=None, access=None,
-           smooth_m=core.REPORT_SMOOTH_M, topology=None):
+           smooth_m=core.REPORT_SMOOTH_M, topology=None, gap_tables=None):
     """The solved route; with ``access`` (the real start, and the edges from it to the solver's start), that path is
     run out and back around it without counting toward the shape."""
     shape, details = core.classify(edges, m, start, end, min_loop, min_loop_frac)
@@ -141,7 +144,7 @@ def _route(edges, m, start, end, proven, min_loop, min_loop_frac, heads=None, an
     r = core.assemble(edges, m, start, end)
     return Route(lat=r["lat"], lon=r["lon"], z=r["z"], z_raw=r["z_raw"], dist=r["dist"], legs=r["legs"], shape=shape,
                  details=details, proven=bool(proven), end=(heads or {}).get(end), edges=edges, anchors=anchors,
-                 z_std=r["z_std"], smooth_m=smooth_m)
+                 z_std=r["z_std"], smooth_m=smooth_m, street=r["street"], gap_tables=gap_tables)
 
 
 def _tree_sums(pred, val):
@@ -157,7 +160,7 @@ def _tree_sums(pred, val):
     return acc
 
 
-def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m):
+def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m, gap_tables=None):
     """Repeats: from a start, the way to a stretch at least ``min_m`` long, two or more laps up and down it, and
     back; the most climbing within ``budget`` (grade-adjusted m with ``gap``, else m). Each stretch is the cheapest
     way between its ends."""
@@ -224,7 +227,7 @@ def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m):
         details += f"; {core.show_d(way_m)} each way to it"
     return Route(lat=r["lat"], lon=r["lon"], z=r["z"], z_raw=r["z_raw"], dist=r["dist"], legs=r["legs"],
                  shape="repeat", details=details, proven=False, edges=edges, anchors=anchors, z_std=r["z_std"],
-                 smooth_m=smooth_m)
+                 smooth_m=smooth_m, street=r["street"], gap_tables=gap_tables)
 
 
 def _walk_to_trails(edges, start, max_m):
@@ -488,6 +491,16 @@ def _points(p, dem="3dep"):
     return pts
 
 
+def _gap_tables(model, announce):
+    """The (road, trail) GAP tables for ``model`` (see core.gap_model_paths); with ``announce``, tables other than
+    Strava's are named in the output."""
+    paths = core.gap_model_paths(model)
+    tables = tuple(core.gap_table(p) for p in paths)
+    if announce and set(paths) != {core.GAP_TABLE}:
+        print(core.gap_note(paths))
+    return tables
+
+
 def _quietly(f):
     """Run ``f`` with its progress output discarded when called with ``quiet=True``."""
     @functools.wraps(f)
@@ -508,13 +521,15 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                road_time_frac=None, ways=None, closures=(), any_end=False, minimize=False, min_loop_mi=1.0,
                min_loop_frac=None, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
                workers=8, verbose=False, marked_only=False, primary_roads=False, turn_penalty_ft=TURN_PENALTY_FT,
-               on_route=None, gain_target_ft=None, both_sides=False, repeat_min_mi=REPEAT_MIN_MI, _target_gain_m=None):
+               on_route=None, gain_target_ft=None, both_sides=False, repeat_min_mi=REPEAT_MIN_MI, gap_model=None,
+               _target_gain_m=None):
     """The route with the most climbing (or with ``minimize``, the least) from ``start``.
 
     ``start`` is (lat, lon), or a list of them to let the solver pick. ``distance_mi`` is the most the route may
     run; or give ``time_h`` with ``pace`` (minutes per mile, which just sets the distance) or ``gap`` (grade-adjusted
-    minutes per mile: each stretch then costs its Strava GAP-equivalent flat distance; a stretch run once counts the
-    average of its two directions). ``topology`` is one of ``core.TOPOLOGIES``; ``traverse`` needs ``end`` (a point
+    minutes per mile: each stretch then costs its GAP-equivalent flat distance; a stretch run once counts the
+    average of its two directions). ``gap_model`` is "strava" or a table file (``core.gap_table``), or a pair of them
+    for roads and trails; by default the runner's own tables in ``core.USER_GAP_DIR``, else Strava's. ``topology`` is one of ``core.TOPOLOGIES``; ``traverse`` needs ``end`` (a point
     or list) or ``end_trailheads``. Roads: by default up to ``max_road_fraction`` of the distance, besides road crossings and
     the roads within ``trailhead_roads_m`` of the start; ``roads`` allows any amount; ``roads_only`` uses streets
     alone. ``ways`` is a dict (or JSON path) of OSM way ids, {"include": [...], "exclude": [...]}: included ways
@@ -541,7 +556,9 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     fails.
     """
     if gain_target_ft is not None:
+        _gap_tables(gap_model, True)
         return _least_gap_for(dict(locals()))
+    tables = _gap_tables(gap_model, gap is not None and _target_gain_m is None)
     if min_loop_frac is None:  # a spurred loop is mostly loop, its side trips short
         min_loop_frac = LOOP_SPURS_MIN_LOOP_FRAC if topology == "loop-spurs" else 0.25
     if seg_max_m is None:  # turnaround spacing: finer for a gain target, where it's distance wasted
@@ -574,7 +591,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         else:
             budget_flat = time_h * 60 / gap * MI_TO_M
             g = np.linspace(0, 50, 501)
-            distance_mi = budget_flat / MI_TO_M / np.min((core.gap_factor(g) + core.gap_factor(-g)) / 2)
+            distance_mi = budget_flat / MI_TO_M / min(np.min((core.gap_factor(g, t) + core.gap_factor(-g, t)) / 2)
+                                                      for t in tables)
     elif distance_mi is None:
         raise OptionError("give distance_mi, or time_h with pace or gap")
     if topology not in core.TOPOLOGIES:
@@ -679,27 +697,27 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         free |= core.trailhead_roads(edges, anchor_ids[len(starts_ll):], trailhead_roads_m)  # an end's lot, too
         for k in street:  # from a start in town, the walk to the nearest trails (it still counts as distance)
             free |= _walk_to_trails(minor, anchor_ids[k], budget / 2)
-        edges = [dict(e, roadpt=np.zeros_like(e["roadpt"])) if id(e) in free else e
+        edges = [dict(e, roadpt=np.zeros_like(e["roadpt"]), streetpt=e["roadpt"]) if id(e) in free else e
                  for e in edges if id(e) in free | walks]
     if paved_only:
         edges = [e for e in edges if not (e["road"] and e.get("surface") in core.UNPAVED)]
     if roads_only:
         edges = core.road_network(edges, include)
     if road_time_frac is not None:
-        edges = core.road_connectors(edges, road_time_frac * budget / core.ROAD_GAP_MIN)
+        edges = core.road_connectors(edges, road_time_frac * budget / min(core.ROAD_GAP_MIN, tables[0][1].min()))
     starts = anchor_ids[: len(starts_ll)]
     ends = list(heads) if end_trailheads else anchor_ids[len(starts_ll) :] or None
     # Routes that turn around mid-trail may run any edge partway; it's split at seg_max_m below.
     edges = core.contract(core.prune(edges, budget, starts, ends, partial=shape["spurs"] != 0),
                           set(anchor_ids) | set(heads))
     core.add_elevation(edges, smooth_m, dem)
-    edges = core.prune(core.subdivide(edges, None if shape["spurs"] == 0 else seg_max_m), budget, starts, ends)
+    edges = core.prune(core.subdivide(edges, None if shape["spurs"] == 0 else seg_max_m, tables), budget, starts, ends)
     if budget_flat is not None:
         for e in edges:
             e["cost"] = sum(e["gap"]) / 2
     if topology == "repeat":  # short stubs and side-by-side ways are fine here: laps are at least repeat_min_mi
         return _repeat(edges, starts, budget_flat or budget, budget_flat is not None, repeat_min_mi * MI_TO_M,
-                       anchors, smooth_m)
+                       anchors, smooth_m, tables)
     if shape["spurs"] != 0:
         edges = _tidy(edges, set(starts) | set(ends or ()))
 
@@ -758,7 +776,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                                      verbose, hint=m0, min_gain=_target_gain_m, **common, on_route=on_route,
                                      stall=max(120.0, time_limit_s / 3) if time_limit_s > 240 else None)
         return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s),
-                      smooth_m, topology)
+                      smooth_m, topology, tables)
     if minimize and hint is None:
         # A route long enough to minimize from is hard to find directly: the length has to land in a narrow band.
         # The hilliest route tends to fill the budget, so find one first and minimize from it, its length (if
@@ -791,7 +809,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                                   "--primary-roads") from None
         raise
     return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s), smooth_m,
-                  topology)
+                  topology, tables)
 
 
 # ---------------------------------------------------------------- spurify
@@ -897,7 +915,8 @@ def _reversed_route(r):
     rev = lambda x: np.asarray(x)[::-1]
     return Route(lat=rev(r.lat), lon=rev(r.lon), z=rev(r.z), z_raw=rev(r.z_raw), dist=r.dist[-1] - rev(r.dist),
                  legs=r.legs[::-1], shape=r.shape, details=r.details, proven=r.proven, end=r.end, edges=r.edges,
-                 anchors=r.anchors, z_std=None if r.z_std is None else rev(r.z_std), smooth_m=r.smooth_m)
+                 anchors=r.anchors, z_std=None if r.z_std is None else rev(r.z_std), smooth_m=r.smooth_m,
+                 street=None if r.street is None else rev(r.street), gap_tables=r.gap_tables)
 
 
 @_quietly

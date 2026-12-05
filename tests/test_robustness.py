@@ -1429,3 +1429,60 @@ def test_disused_undercliff_branch_is_closed():
     branch = json.load(open(core.CLOSURES_DIR / "undercliff_disused_branch_2026-11.json"))["closed_segments"]
     assert len(branch) == 43 and all(frozenset(s) in closed for s in branch)
     assert branch[0][0] == 1541706166 and branch[-1][1] == 1541706312  # its junctions with the Undercliff Trail
+
+
+def test_own_gap_table_is_used_and_named_unless_strava_is_asked_for(offline, monkeypatch, tmp_path, capsys):
+    offline(osm([(1, PTS, PATH)]))
+    go = lambda **k: run((44.0, -72.0), None, "out-and-back", time_h=1.0, gap=10.0, **k)
+    strava = go()
+    assert "GAP model" not in capsys.readouterr().out
+    own = tmp_path / "gap_table.dat"
+    own.write_text("-10 2\n0 2\n10 2\n")  # every mile counts as two
+    monkeypatch.setattr(core, "USER_GAP_DIR", tmp_path)
+    slow = go()
+    assert f"GAP model: {own.resolve()} (grades -10% to +10%; beyond them" in capsys.readouterr().out
+    assert slow.flat_mi() == pytest.approx(2 * slow.distance_mi) and 5.0 < slow.flat_mi() <= 6.0
+    assert slow.distance_mi < strava.distance_mi
+    assert go(gap_model="strava").distance_mi == strava.distance_mi
+    assert "GAP model" not in capsys.readouterr().out
+    monkeypatch.setattr(core, "USER_GAP_DIR", tmp_path / "none")
+    assert go(gap_model=str(own)).distance_mi == slow.distance_mi
+    assert "GAP model" in capsys.readouterr().out
+    with pytest.raises(SystemExit) as err:
+        cli.main(["--start", "44.0,-72.0", "--time", "1:00", "--gap", "10:00", "--gap-model", str(tmp_path / "none.dat")])
+    assert err.value.code == 2 and "can't read the GAP table" in capsys.readouterr().err
+
+
+def test_own_gap_tables_are_found_by_surface(monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "USER_GAP_DIR", tmp_path)
+    both, road, trail = (tmp_path / f"{n}gap_table.dat" for n in ("", "road_", "trail_"))
+    assert core.gap_model_paths() == (core.GAP_TABLE, core.GAP_TABLE)
+    road.touch()
+    assert core.gap_model_paths() == (road, core.GAP_TABLE)
+    both.touch()
+    assert core.gap_model_paths() == (road, both)
+    trail.touch()
+    assert core.gap_model_paths() == (road, trail)
+    assert core.gap_model_paths("strava") == (core.GAP_TABLE, core.GAP_TABLE)
+    assert core.gap_model_paths(("strava", "x.dat")) == (core.GAP_TABLE, tmp_path.__class__("x.dat"))
+
+
+@pytest.mark.parametrize("road_km, kw", [(2.0, dict(roads=True)), (0.3, dict())])  # a road run; a trailhead's road
+def test_road_and_trail_each_cost_by_their_own_gap_table(offline, monkeypatch, tmp_path, capsys, road_km, kw):
+    """Main Street north to the trailhead, the trail on from there; a trail mile counts as three road miles."""
+    head = 44.0 + 1000 * road_km / M_PER_DEG
+    offline(osm([(1, line(44.0, -72.0, road_km), {"highway": "residential", "name": "Main Street"}),
+                 (2, line(head, -72.0, 3), PATH)]))
+    (tmp_path / "road_gap_table.dat").write_text("-10 1\n10 1\n")
+    (tmp_path / "trail_gap_table.dat").write_text("-10 3\n10 3\n")
+    monkeypatch.setattr(core, "USER_GAP_DIR", tmp_path)
+    r = run((44.0, -72.0), None, "out-and-back", time_h=1.0, gap=10.0, **kw)
+    out = capsys.readouterr().out
+    assert "GAP model on roads: " in out and "GAP model on trails: " in out
+    on_road, step = r.lat[:-1] < head, np.diff(r.dist) / core.MI_TO_M
+    away = np.abs(r.lat[:-1] - head) * M_PER_DEG > 60  # the flag changes within a map segment of the trailhead
+    assert np.array_equal(r.street[:-1][away], on_road[away]) and on_road[away].any() and not on_road[away].all()
+    street = r.street[:-1]
+    assert r.flat_mi() == pytest.approx(step[street].sum() + 3 * step[~street].sum())
+    piece = 3 * 2 * 500 / core.MI_TO_M  # another 500 m of trail, out and back: turnarounds are that far apart
+    assert step[~street].sum() > 0.5 and 6.0 - piece < r.flat_mi() <= 6.0

@@ -156,6 +156,27 @@ def test_gap_factor_eases_steadily_from_the_steepest_descents():
     assert np.all(np.diff(f) <= 1e-9)
 
 
+def test_own_gap_table_keeps_its_first_two_columns_and_follows_strava_beyond_its_grades(tmp_path):
+    path = tmp_path / "gap.dat"
+    path.write_text("# grade factor sd\n10 1.6 0.1\n-10 0.8 0.1\n0 1.0 0.0\n")
+    table = core.gap_table(path)
+    assert np.allclose(core.gap_factor([-10, -5, 0, 5, 10], table), [0.8, 0.9, 1.0, 1.3, 1.6])
+    for end, far in ((10, 30), (-10, -30)):  # Strava's shape, scaled to meet the table's end
+        scale = core.gap_factor(end, table) / core.gap_factor(end)
+        assert core.gap_factor(far, table) == pytest.approx(scale * core.gap_factor(far))
+        assert core.gap_factor(1.02 * end, table) == pytest.approx(core.gap_factor(end, table), rel=0.03)
+    assert np.allclose(core.gap_factor([-20, 0, 20]), core.gap_factor([-20, 0, 20], core.gap_table(core.GAP_TABLE)))
+
+
+@pytest.mark.parametrize("text", ["0 1\n", "-5\n0\n5\n", "-5 0.9\n5 0\n", "5 1.2\n5 1.3\n", "0 1\n5 nan\n", None])
+def test_unusable_gap_table_is_an_option_error(tmp_path, text):
+    path = tmp_path / "gap.dat"
+    if text is not None:
+        path.write_text(text)
+    with pytest.raises(core.OptionError, match="GAP table"):
+        core.gap_table(path)
+
+
 # ---------------------------------------------------------------- any against the other shapes
 
 def random_network(seed):

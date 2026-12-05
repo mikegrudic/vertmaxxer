@@ -223,6 +223,11 @@ def main(argv=None):
     pace.add_argument("--gap", type=_clock, metavar="M:SS",
                       help="with --time: grade-adjusted pace per mile (or km) (Strava GAP); climbs and steep descents "
                            "cost more")
+    p.add_argument("--gap-model", metavar="FILE", nargs="+",
+                   help="the grade-adjusted pace model: a table of grade (%%) and pace factor relative to flat, or "
+                        "'strava' for Strava's; two of them for roads, then trails (default: road_gap_table.dat and "
+                        "trail_gap_table.dat in ~/.config/vertmaxxer, or gap_table.dat there for either, else "
+                        "Strava's)")
     p.add_argument("--topology", choices=core.TOPOLOGIES, help="route shape (default lollipop; any with --sicko or --vert)")
     p.add_argument("--end", type=_latlon, action="append", metavar="LAT,LON",
                    help="lat,lon of a finish for point-to-point routes; repeatable")
@@ -303,7 +308,7 @@ def main(argv=None):
 
     try:
         r = find_route(a.start, u.to_mi(a.distance), a.topology, time_h=a.time, pace=u.per_mi(a.pace),
-                       gap=u.per_mi(a.gap), end=a.end, end_trailheads=a.end_trailheads,
+                       gap=u.per_mi(a.gap), gap_model=a.gap_model and (a.gap_model[0] if len(a.gap_model) == 1 else a.gap_model), end=a.end, end_trailheads=a.end_trailheads,
                        min_end_dist_mi=1.0 if a.min_end_dist is None else u.to_mi(a.min_end_dist), any_end=a.any_end,
                        max_road_fraction=0.1 if a.max_road_fraction is None else a.max_road_fraction,
                        marked_only=a.marked_only, primary_roads=a.primary_roads,

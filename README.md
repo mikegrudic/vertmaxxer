@@ -86,7 +86,8 @@ By default it plays by the same rules as the published survey:
 - **Loops** are at least 1 mi and a quarter of the route long (`--min-loop-frac`; three-quarters for `loop-spurs`). A traverse to `--end-trailheads` ends at least 1 mi
   from its start (`--min-end-dist`); an `--end` at the start is refused, since that's a loop.
 - **Starts and ends** snap to the nearest trail or street, with a warning past 200 m and an error past 1 km. With
-  `--roads`, that's whichever is nearer; with `--roads-only`, a street.
+  `--roads`, that's whichever is nearer; with `--roads-only`, a street. Otherwise a point starts on a street if
+  it's no more than 5 m farther from the street than from any trail (measured to the line, not the nearest node).
 
 ### Useful options
 

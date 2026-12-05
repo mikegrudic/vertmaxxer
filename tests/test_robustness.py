@@ -1521,12 +1521,19 @@ def snapped_m(out):
     return [int(m) for m in re.findall(r"snapped (\d+) m", out)]
 
 
-@pytest.mark.parametrize("kw", [dict(roads=True)])
+@pytest.mark.parametrize("kw", [dict(roads=True), dict()])
 def test_start_on_a_street_by_a_park_stays_on_the_street(offline, capsys, kw):
     """A footway's end is nearer than the street's nodes but not its line, and a bigger trail network lies 200 m
-    off. With roads allowed, the route starts on the street at the click."""
+    off. With roads allowed, or without (by the line, a street start), the route starts on the street at the click."""
     offline(street_by_a_park())
     r = run(near(0), 1.5, "out-and-back", **kw)
     out = capsys.readouterr().out
     assert "(Elm Street)" in out and snapped_m(out)[0] <= 10
     assert core._haversine(r.lat[0], r.lon[0], *near(0)) < 10
+
+
+def test_street_or_trail_start_by_distance_to_the_line():
+    data = street_by_a_park()
+    assert api._nearer_street(data, near(0))  # street 2 m (its nodes 96 m), footway 5 m
+    assert api._nearer_street(data, near(3))  # street 5 m, footway 2 m: near enough to both to start on the street
+    assert not api._nearer_street(data, near(15, 1))  # on the footway, 17 m from the street

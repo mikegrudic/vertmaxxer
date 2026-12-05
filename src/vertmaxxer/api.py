@@ -262,30 +262,35 @@ def _walk_to_trails(edges, start, max_m):
     return out
 
 
+STREET_TIE_M = 5.0  # a start this much nearer a trail than a street still starts on the street
+
+
 def _nearer_street(osm, point, min_path_m=100.0):
-    """Whether a street is nearer ``point`` than any trail (a start in town, say, rather than at a trailhead).
-    Paths in networks shorter than ``min_path_m`` (a traffic island, a crosswalk stub) don't count as trails."""
+    """Whether a street is nearer ``point`` than any trail, or at most STREET_TIE_M farther (a start in town, say,
+    rather than at a trailhead), by distance to each way's line. Paths in networks shorter than ``min_path_m`` (a
+    traffic island, a crosswalk stub) don't count as trails."""
     nodes = {el["id"]: (el["lat"], el["lon"]) for el in osm["elements"] if el["type"] == "node"}
-    best = {True: np.inf, False: np.inf}
+    street, path_d = np.inf, {}  # path_d: per path way's first node, the least distance to such a way
     paths = nx.Graph()
     for w in osm["elements"]:
         tags = w.get("tags", {})
         if w["type"] != "way" or "highway" not in tags or not core._usable(tags, True, None) or core._not_a_start(tags):
             continue
-        ll = np.array([nodes[n] for n in w["nodes"] if n in nodes])
-        if not len(ll):
+        ids = [n for n in w["nodes"] if n in nodes]
+        if not ids:
             continue
+        ll = np.array([nodes[n] for n in ids + ids[-1:]])  # a one-node way is a zero-length segment
+        d = float(core._to_segments(*point, ll[:-1], ll[1:])[0].min())
         if core._is_road(tags["highway"]):
-            best[True] = min(best[True], float(core._haversine(*point, ll[:, 0], ll[:, 1]).min()))
+            street = min(street, d)
         else:
-            ids = [n for n in w["nodes"] if n in nodes]
+            path_d[ids[0]] = min(path_d.get(ids[0], np.inf), d)
             for a, b in zip(ids, ids[1:]):
                 paths.add_edge(a, b, w=float(core._haversine(*nodes[a], *nodes[b])))
-    for comp in nx.connected_components(paths):
-        if paths.subgraph(comp).size(weight="w") >= min_path_m:
-            ll = np.array([nodes[n] for n in comp])
-            best[False] = min(best[False], float(core._haversine(*point, ll[:, 0], ll[:, 1]).min()))
-    return best[True] <= best[False]  # a node shared by a street and a path: start on the street, right there
+    trail = min((path_d[n] for comp in nx.connected_components(paths)
+                 if paths.subgraph(comp).size(weight="w") >= min_path_m for n in comp if n in path_d), default=np.inf)
+    # Near both, start on the street: a trail start may move to a bigger trail network up to core.SNAP_M away.
+    return street <= trail + STREET_TIE_M
 
 
 TIME_LIMITS = {"figure-8": 600.0, "dumbbell": 600.0, "double-lollipop": 600.0}  # s; others 120: two loops are hard

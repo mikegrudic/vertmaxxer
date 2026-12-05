@@ -1002,7 +1002,7 @@ def subdivide(edges, seg_max, gap=None):
 def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, verbose, hint=None,
           min_loop_frac=0.0, road_time_frac=None, start_cost=None, minimize=False, min_length=0.0,
           no_turnarounds=False, turnaround_ok=(), max_road_frac=None, turn_penalty=0.0, start_road=None,
-          start_gain=None, stall=None, on_route=None, min_gain=None, info=None, start_avoid=None):
+          start_gain=None, stall=None, on_route=None, min_gain=None, info=None, start_avoid=None, stop=None):
     """Return (traversal count per edge, start node, end node, proven optimal) for the best route found.
 
     ``topology`` is a TOPOLOGIES entry. Each loop must be at least ``min_loop`` (m) long and at least
@@ -1030,10 +1030,14 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
 
     ``hint`` is an optional traversal count per edge (e.g. a route found with a smaller budget) to start from.
 
+    ``stop``, a callable, ends the search once it returns True, as the time limit would.
+
     Edges marked ``sides`` (streets run on both sides) may be run twice even in shapes that retrace nothing (loop,
     figure-8, traverse), but never as a turnaround and never as a second lap. The loop count is then taken over the
     edges run once, so a stretch of street up one side and down the other joins its two ends into the same loop.
     """
+    if stop and stop():
+        raise VertmaxxerError(STOPPED)
     node_ids = sorted({e["u"] for e in edges} | {e["v"] for e in edges}, key=str)
     idx = {n: i for i, n in enumerate(node_ids)}
     N, E = len(node_ids), len(edges)
@@ -1281,7 +1285,7 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
         fs = cp_model.CpSolver()
         fs.parameters.max_time_in_seconds = min(120.0, time_limit / 4)
         fs.parameters.num_workers = workers
-        if fs.Solve(fixed) in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        if _solve(fs, fixed, stop) in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             md.ClearHints()
             for i, val in enumerate(fs.response_proto.solution):
                 md.AddHint(md.get_int_var_from_proto_index(i), val)
@@ -1348,11 +1352,11 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     if stall:
         threading.Thread(target=watch, daemon=True).start()
     try:
-        status = solver.Solve(md, progress)
+        status = _solve(solver, md, stop, progress)
     finally:
         done.set()
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        raise VertmaxxerError(_no_route(solver.StatusName(status), time_limit))
+        raise VertmaxxerError(STOPPED if stop and stop() else _no_route(solver.StatusName(status), time_limit))
     m = np.array([solver.Value(a[e]) + 2 * solver.Value(b[e]) for e in range(E)])
     start = starts[next(i for i in range(len(S)) if solver.Value(s[i]))]
     if info is not None:
@@ -1380,6 +1384,26 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
 
     end = ends[next(j for j in range(len(T)) if solver.Value(t[j]))] if p2p else start
     return m, start, end, status == cp_model.OPTIMAL
+
+
+STOPPED = "Stopped before any route was found"
+
+
+def _solve(solver, model, stop, callback=None):
+    """``solver.Solve``, ended early once ``stop()`` is true (if given)."""
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(0.5):
+            if stop():
+                solver.stop_search()
+                return
+    if stop:
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        return solver.Solve(model, callback)
+    finally:
+        done.set()
 
 
 # ---------------------------------------------------------------- output

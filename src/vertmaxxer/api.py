@@ -109,6 +109,8 @@ def _least_gap_for(args):
             return find_route(**dict(args, gain_target_ft=None, time_h=flat_mi / 60, gap=1.0, pace=None,
                                      _target_gain_m=target))
         except _Short as short:
+            if args["stop"] and args["stop"]():
+                raise VertmaxxerError(f"Stopped before any route reached {core.show_z(target)} of climbing") from None
             # The network stopped growing, the search proved its best, and the budget covers every edge twice: no
             # bigger budget can climb more.
             if short.proven and last == short.n_edges and flat_mi * MI_TO_M >= short.all_twice_m:
@@ -160,10 +162,10 @@ def _tree_sums(pred, val):
     return acc
 
 
-def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m, gap_tables=None):
+def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m, gap_tables=None, stop=None):
     """Repeats: from a start, the way to a stretch at least ``min_m`` long, two or more laps up and down it, and
     back; the most climbing within ``budget`` (grade-adjusted m with ``gap``, else m). Each stretch is the cheapest
-    way between its ends."""
+    way between its ends. Once ``stop()`` is true, the best found so far."""
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import dijkstra
 
@@ -192,6 +194,8 @@ def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m, gap_tables=Non
         vA = _tree_sums(pA, var)[0]
         cand = np.flatnonzero(np.isfinite(dA[0]))
         for chunk in np.array_split(cand, max(1, len(cand) // 256)):
+            if stop and stop():
+                break
             room = budget - dA[0, chunk]
             D, P = dijkstra(W, indices=chunk, return_predecessors=True, limit=room.max() / 2)
             V, L = _tree_sums(P, var), _tree_sums(P, length)
@@ -204,6 +208,8 @@ def _repeat(edges, starts, budget, gap, min_m, anchors, smooth_m, gap_tables=Non
             r, t = np.unravel_index(int(np.argmax(score)), score.shape)
             if score[r, t] > best[0]:
                 best = (score[r, t], s, pA[0], chunk[r], P[r], t, int(laps[r, t]))
+    if best[0] < 0 and stop and stop():
+        raise VertmaxxerError(core.STOPPED)
     if best[0] < 0:
         raise VertmaxxerError(f"No stretch of at least {core.show_d(min_m)} fits two laps up and down within the "
                               "budget; lower the minimum repeat length or raise the budget")
@@ -522,7 +528,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                min_loop_frac=None, max_sac=None, dem="auto", smooth_m=50.0, seg_max_m=None, time_limit_s=None,
                workers=8, verbose=False, marked_only=False, primary_roads=False, turn_penalty_ft=TURN_PENALTY_FT,
                on_route=None, gain_target_ft=None, both_sides=False, repeat_min_mi=REPEAT_MIN_MI, gap_model=None,
-               _target_gain_m=None):
+               stop=None, _target_gain_m=None):
     """The route with the most climbing (or with ``minimize``, the least) from ``start``.
 
     ``start`` is (lat, lon), or a list of them to let the solver pick. ``distance_mi`` is the most the route may
@@ -551,6 +557,10 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
 
     ``on_route(edges, m, gain_m, bound_m, elapsed_s, start, final=False)``, if given, is called with each better
     route the search finds (``m`` counts the runs of each of ``edges``), and the final one: e.g. a ``live.LiveMap``.
+
+    ``stop``, a callable (e.g. a ``threading.Event``'s ``is_set``), ends the search early once it returns True: the
+    best route found so far is returned (unproven, if cut short), or VertmaxxerError raised if there is none yet. It is
+    checked about every half second while solving and between steps, but not during downloads.
 
     Raises OptionError (a ValueError) for invalid options, and VertmaxxerError if no route fits or a data source
     fails.
@@ -710,6 +720,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     # Routes that turn around mid-trail may run any edge partway; it's split at seg_max_m below.
     edges = core.contract(core.prune(edges, budget, starts, ends, partial=shape["spurs"] != 0),
                           set(anchor_ids) | set(heads))
+    if stop and stop():  # before the elevation download, which can be long
+        raise VertmaxxerError(core.STOPPED)
     core.add_elevation(edges, smooth_m, dem)
     edges = core.prune(core.subdivide(edges, None if shape["spurs"] == 0 else seg_max_m, tables), budget, starts, ends)
     if budget_flat is not None:
@@ -717,7 +729,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
             e["cost"] = sum(e["gap"]) / 2
     if topology == "repeat":  # short stubs and side-by-side ways are fine here: laps are at least repeat_min_mi
         return _repeat(edges, starts, budget_flat or budget, budget_flat is not None, repeat_min_mi * MI_TO_M,
-                       anchors, smooth_m, tables)
+                       anchors, smooth_m, tables, stop)
     if shape["spurs"] != 0:
         edges = _tidy(edges, set(starts) | set(ends or ()))
 
@@ -760,23 +772,29 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         info, proven0, first = {}, False, min(60.0, time_limit_s / 3)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                m0, _, _, proven0 = core.solve(
+                m0, s0, t0, proven0 = core.solve(
                     edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers, False, info=info,
                     hint=None if ends else _seed(edges, starts[0], 0.7 * budget_m - (costs[0] if costs else 0.0), shape,
                                                  min_loop_mi * MI_TO_M, min_loop_frac, common["max_road_frac"],
                                                  avoid=off),
-                    **common)
+                    stop=stop, **common)
         except VertmaxxerError:
             pass
         if info.get("gain", 0.0) < _target_gain_m:
             raise _Short(info.get("gain", 0.0), proven0, len(edges), 2 * sum(e.get("cost", e["length"]) for e in edges))
         print(f"The most climbing within this budget is at least {core.show_z(info['gain'])}; "
               f"finding the least grade-adjusted distance for {core.show_z(_target_gain_m)}")
-        m, s, t, proven = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, time_limit_s, workers,
-                                     verbose, hint=m0, min_gain=_target_gain_m, **common, on_route=on_route,
-                                     stall=max(120.0, time_limit_s / 3) if time_limit_s > 240 else None)
+        try:
+            m, s, t, proven = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, time_limit_s,
+                                         workers, verbose, hint=m0, min_gain=_target_gain_m, **common, on_route=on_route,
+                                         stall=max(120.0, time_limit_s / 3) if time_limit_s > 240 else None, stop=stop)
+        except VertmaxxerError:
+            if not (stop and stop()):
+                raise
+            m, s, t, proven = m0, s0, t0, False  # stopped before finding again the route that reached the target
         return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s),
                       smooth_m, topology, tables)
+    found = None  # a route from a first solve, should a stop cut the next one short
     if minimize and hint is None:
         # A route long enough to minimize from is hard to find directly: the length has to land in a narrow band.
         # The hilliest route tends to fill the budget, so find one first and minimize from it, its length (if
@@ -785,10 +803,11 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         first = min(60.0, time_limit_s / 3)
         try:
             with contextlib.redirect_stdout(io.StringIO()):
-                m0, s0, _, _ = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers,
-                                          False, hint=_seed(edges, starts[0], budget - (costs[0] if costs else 0.0),
-                                                            shape, min_loop_mi * MI_TO_M, min_loop_frac,
-                                                            common["max_road_frac"], avoid=off), **common)
+                m0, s0, t0, _ = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers,
+                                           False, hint=_seed(edges, starts[0], budget - (costs[0] if costs else 0.0),
+                                                             shape, min_loop_mi * MI_TO_M, min_loop_frac,
+                                                             common["max_road_frac"], avoid=off), stop=stop, **common)
+            found = m0, s0, t0
             length = sum(e["length"] * c for e, c in zip(edges, m0)) + (costs[starts.index(s0)] if costs else 0.0)
             if length < floor:
                 floor = length
@@ -801,13 +820,16 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         m, s, t, proven = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, time_limit_s, workers,
                                      verbose, minimize=minimize, min_length=floor, hint=hint, **common,
                                      stall=max(120.0, time_limit_s / 3) if time_limit_s > 240 else None,
-                                     on_route=on_route)
+                                     on_route=on_route, stop=stop)
     except VertmaxxerError as err:
-        if roads_only and blocked and not primary_roads:
+        if found and stop and stop():
+            m, s, t, proven = *found, False
+        elif roads_only and blocked and not primary_roads:
             raise VertmaxxerError(f"{err}. Primary roads near the start (often a town's main street) can only be "
                                   "crossed, which may cut the streets apart: allow running along them with "
                                   "--primary-roads") from None
-        raise
+        else:
+            raise
     return _route(edges, m, s, t, proven, min_loop_mi * MI_TO_M, min_loop_frac, heads, anchors, access.get(s), smooth_m,
                   topology, tables)
 
@@ -921,13 +943,13 @@ def _reversed_route(r):
 
 @_quietly
 def spurify(track, extra_mi=None, budget_mi=None, *, time_limit_s=60.0, workers=8, match_m=15.0, summit_m=60.0,
-            dem="auto"):
+            dem="auto", stop=None):
     """Add out-and-back side trips to named summits to a route, keeping the route itself.
 
     ``track`` is a GPX path or an (n, 2) array of lat, lon. Give ``extra_mi`` (miles that may be added) or
     ``budget_mi`` (total miles). Side trips turn around only at peaks within ``summit_m`` of a trail (or where the
     route already turns around); ``match_m`` is how closely the track must follow the trails. The extra miles
-    count from the length of trail the track matches.
+    count from the length of trail the track matches. ``stop`` is as for find_route.
     """
     if (extra_mi is None) == (budget_mi is None):
         raise OptionError("give one of extra_mi or budget_mi")
@@ -994,7 +1016,8 @@ def spurify(track, extra_mi=None, budget_mi=None, *, time_limit_s=60.0, workers=
             e["spur_only"] = True
     shape = dict(loops=None, spurs=None, start=None, reuse=True)
     m, s, t, proven = core.solve(edges, [start], None if closed_loop else [end], budget, shape, 0, time_limit_s,
-                                 workers, False, hint=base, no_turnarounds=True, turnaround_ok=set(summit) | tips)
+                                 workers, False, hint=base, no_turnarounds=True, turnaround_ok=set(summit) | tips,
+                                 stop=stop)
     route = _route(edges, np.asarray(m), s, t, proven, 0.0, 0.0, anchors=anchors)
     if closed_loop and _runs_backward(route, pts):
         route = _reversed_route(route)

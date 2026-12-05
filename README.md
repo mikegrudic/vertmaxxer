@@ -226,6 +226,11 @@ print(s.base_gain_ft, s.route.gain_ft, s.side_trips)
 `find_route` and `spurify` raise `vertmaxxer.VertmaxxerError` when no route fits or a data source fails, and
 `vertmaxxer.OptionError` (a `ValueError`) for invalid options. Both print progress; pass `quiet=True` to silence it.
 
+To end a search early, e.g. from another thread, pass `stop=`, a function returning True when it should end, such
+as a `threading.Event`'s `is_set`. The best route found so far comes back as usual (`proven` False if the search
+was cut short); if there is none yet, `VertmaxxerError` is raised. `stop` is checked about every half second while
+solving, but not during downloads.
+
 ## When it fails
 
 | Message | What to do |

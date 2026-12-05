@@ -1486,3 +1486,31 @@ def test_road_and_trail_each_cost_by_their_own_gap_table(offline, monkeypatch, t
     assert r.flat_mi() == pytest.approx(step[street].sum() + 3 * step[~street].sum())
     piece = 3 * 2 * 500 / core.MI_TO_M  # another 500 m of trail, out and back: turnarounds are that far apart
     assert step[~street].sum() > 0.5 and 6.0 - piece < r.flat_mi() <= 6.0
+
+
+# ---------------------------------------------------------------- starts by a park
+
+def near(m_north, m_east=0.0):
+    """A point this many meters north and east of (44, -72)."""
+    return 44.0 + m_north / M_PER_DEG, -72.0 + m_east / (M_PER_DEG * np.cos(np.radians(44)))
+
+
+def street_by_a_park():
+    """A street 2 m south of (44, -72), mapped with nodes only at the block's ends, 96 m either side; a 120 m footway
+    from 5 m north, joined to nothing; a park's 4 km trail network from 200 m north, which a road leads to."""
+    west, east = near(-2, -96), near(-2, 96)
+    park = square(near(200))
+    street = lambda n: {"highway": "residential", "name": n}
+    return osm([(1, [west, east], street("Elm Street")),
+                (2, [west, (park[0][0], west[1]), park[0]], street("Park Road")),
+                (3, [near(5 + 40 * i) for i in range(4)], {"highway": "footway"})] + square_ways(10, park))
+
+
+def test_start_snaps_to_the_nearest_point_of_a_way_not_its_nearest_node():
+    """Mid-block on a street mapped with nodes only at the block's ends: the start is put on the street by the
+    click, the block split there."""
+    edges, ids = core.build_graph(street_by_a_park(), True, None, [near(0)], snap_roads=(0,))
+    at = {n: ll for e in edges for n, ll in ((e["u"], e["latlon"][0]), (e["v"], e["latlon"][-1]))}
+    assert core._haversine(*near(0), *at[ids[0]]) < 3
+    block = [e["length"] for e in edges if e["names"][0] == "Elm Street"]
+    assert sorted(block) == pytest.approx([96, 96], abs=1)

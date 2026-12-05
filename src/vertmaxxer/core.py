@@ -102,6 +102,7 @@ def show_z(meters):
 SNAP_M = 500.0
 SNAP_WARN_M, SNAP_FAIL_M = 200.0, 1000.0
 STREET_SNAP_M = 100.0  # a street start snaps to the biggest street network this close (not a cut-off lane)
+SPLIT_M = 5.0  # a start goes on the nearest point of a way, split there, unless a node of the way is this close to it
 FETCH_PAD_M = 1000.0  # downloads reach this much further than asked, for reuse  # a start or end this far from any usable way is suspect, or an error
 GAP_M = 10.0  # join a trail's dead end to another trail this close: an OSM digitizing gap
 GAP_SAME_NAME_M = 50.0  # ... or to a trail of the same name this close
@@ -217,6 +218,18 @@ def _haversine(lat1, lon1, lat2, lon2):
     lat1, lon1, lat2, lon2 = (np.radians(x) for x in (lat1, lon1, lat2, lon2))
     a = np.sin((lat2 - lat1) / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
     return 2 * EARTH_RADIUS_M * np.arcsin(np.sqrt(a))
+
+
+def _to_segments(lat, lon, a, b):
+    """Distance (m) from (lat, lon) to each segment from ``a[i]`` to ``b[i]`` (rows of lat, lon), and how far along
+    the segment its nearest point lies (0 at ``a``, 1 at ``b``). Flat-earth, which is fine over a few km."""
+    ky = EARTH_RADIUS_M * np.pi / 180  # m per degree of latitude
+    kx = ky * np.cos(np.radians(lat))
+    ax, ay = (a[:, 1] - lon) * kx, (a[:, 0] - lat) * ky
+    dx, dy = (b[:, 1] - a[:, 1]) * kx, (b[:, 0] - a[:, 0]) * ky
+    L2 = dx * dx + dy * dy
+    t = np.clip(-(ax * dx + ay * dy) / np.where(L2 > 0, L2, 1.0), 0.0, 1.0)
+    return np.hypot(ax + t * dx, ay + t * dy), t
 
 
 def _cached(name, fetch, load, save, keep=lambda data: True):
@@ -417,15 +430,16 @@ def _usable(tags, roads, max_sac, marked_only=False):
 
 def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, closed=frozenset(), snap_roads=(),
                 include=frozenset(), report=None, marked_only=False):
-    """Split usable ways at junctions (and at ``extra_ids``) and snap anchor points to the nearest way node.
+    """Split usable ways at junctions (and at ``extra_ids``) and snap anchor points to the nearest point of a trail:
+    a way's node within SPLIT_M of it, else a new node there (with a negative id), splitting the way.
 
     With ``connectors_m`` > 0 (and ``osm`` fetched with roads), road stretches of at most that length
     joining two trails are kept as connectors, e.g. to cross a road between adjacent trailheads.
     ``closed`` holds OSM node pairs (frozensets) of closed segments, which are dropped. Anchors whose
-    index is in ``snap_roads`` snap to the nearest road node instead (for starts on a street, e.g. a house).
+    index is in ``snap_roads`` snap to a road instead (for starts on a street, e.g. a house).
     Ways in ``include`` are used whatever their tags. Only the first ``report`` anchors' snaps are printed.
 
-    Returns (edges, anchor_ids), where each edge is a dict with OSM node ids
+    Returns (edges, anchor_ids), where each edge is a dict with node ids (OSM's, or an anchor's new node)
     ``u``, ``v``, polyline ``latlon`` (k, 2), per-vertex trail ``names``,
     ``length`` (m) and ``road``.
     """
@@ -450,39 +464,51 @@ def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, cl
     anchor_ids = []
     for k, (lat, lon) in enumerate(anchors):
         on_road = k in snap_roads
-        snap_ways = [w for w in ways if _is_road(w["tags"]["highway"]) == on_road
-                     and not (on_road and _not_a_start(w["tags"]))]
-        way_nodes = np.array(sorted({n for w in snap_ways for n in w["nodes"]}))
-        if not len(way_nodes):
+        snap = [j for j, w in enumerate(ways) if len(w["nodes"]) > 1 and _is_road(w["tags"]["highway"]) == on_road
+                and not (on_road and _not_a_start(w["tags"]))]
+        if not snap:
             raise VertmaxxerError(f"No {'streets' if on_road else 'trails'} near {lat:.5f}, {lon:.5f}")
-        way_ll = np.array([nodes[n] for n in way_nodes])
-        # Snap to the nearest node of the biggest trail network within SNAP_M, so a stub path at a
-        # parking lot or campground doesn't capture the start.
+        # Snap to the nearest way of the biggest network within SNAP_M (STREET_SNAP_M for streets), so a stub path
+        # at a parking lot or campground (or a lane cut off by a highway) doesn't capture the start.
         G = nx.Graph()
-        for w in snap_ways:
-            nx.add_path(G, w["nodes"])
-        comp_size = {}
-        for comp in nx.connected_components(G):
-            for n in comp:
-                comp_size[n] = len(comp)
-        d = _haversine(lat, lon, way_ll[:, 0], way_ll[:, 1])
+        for j in snap:
+            nx.add_path(G, ways[j]["nodes"])
+        comps = list(nx.connected_components(G))
+        comp_of = {n: c for c, comp in enumerate(comps) for n in comp}
+        size = np.array([len(comp) for comp in comps])
+        seqs = [ways[j]["nodes"] for j in snap]
+        first = np.cumsum([0] + [len(s) - 1 for s in seqs])  # each way's first segment
+        a = np.array([nodes[n] for s in seqs for n in s[:-1]])
+        b = np.array([nodes[n] for s in seqs for n in s[1:]])
+        d_seg, t_seg = _to_segments(lat, lon, a, b)
+        d = np.minimum.reduceat(d_seg, first[:-1])  # per way
+        net = np.array([comp_of[s[0]] for s in seqs])
         near = np.flatnonzero(d <= (STREET_SNAP_M if on_road else SNAP_M))
-        if len(near):
-            biggest = max(comp_size[way_nodes[i]] for i in near)
-            i = int(min((i for i in near if comp_size[way_nodes[i]] == biggest), key=lambda i: d[i]))
+        pool = near[size[net[near]] == size[net[near]].max()] if len(near) else np.arange(len(snap))
+        i = int(pool[np.argmin(d[pool])])
+        # The way's nearest point; it becomes a node, splitting the way, unless one of the way's nodes is close by.
+        s = first[i] + int(np.argmin(d_seg[first[i] : first[i + 1]]))
+        w, at = ways[snap[i]], s - first[i]
+        q = a[s] + t_seg[s] * (b[s] - a[s])
+        ends = [(float(_haversine(*q, *nodes[n])), n) for n in w["nodes"][at : at + 2]]
+        if min(ends)[0] <= SPLIT_M:
+            node = min(ends)[1]
         else:
-            i = int(np.argmin(d))
-        tags = next(iter(f" ({w['tags'].get('name', w['tags']['highway'])})" for w in snap_ways if way_nodes[i] in w["nodes"]))
+            node = -1 - k  # not an OSM id
+            nodes[node] = (float(q[0]), float(q[1]))
+            ways[snap[i]] = dict(w, nodes=w["nodes"][: at + 1] + [node] + w["nodes"][at + 1 :])
+        dist = float(_haversine(lat, lon, *nodes[node]))
         if report is None or k < report:
-            size = "" if on_road else f", in a trail network of {comp_size[way_nodes[i]]} nodes"
-            print(f"({lat}, {lon}) snapped {d[i]:.0f} m to OSM node {way_nodes[i]}{tags}{size}")
-        if report is None or k < report:
-            if d[i] > SNAP_FAIL_M:
+            where = f"OSM node {node}" if node > 0 else f"a point on OSM way {w['id']}"
+            size_of = "" if on_road else f", in a trail network of {size[net[i]]} nodes"
+            print(f"({lat}, {lon}) snapped {dist:.0f} m to {where} ({w['tags'].get('name', w['tags']['highway'])})"
+                  f"{size_of}")
+            if dist > SNAP_FAIL_M:
                 raise VertmaxxerError(f"Nothing walkable within {SNAP_FAIL_M / 1000:g} km of {lat:.5f}, {lon:.5f}")
-            if d[i] > SNAP_WARN_M:
-                print(f"Warning: {lat:.5f}, {lon:.5f} is {d[i]:.0f} m from the nearest usable way; the route starts "
+            if dist > SNAP_WARN_M:
+                print(f"Warning: {lat:.5f}, {lon:.5f} is {dist:.0f} m from the nearest usable way; the route starts "
                       "or ends there instead", file=sys.stderr)  # stderr: quiet runs still show warnings
-        anchor_ids.append(int(way_nodes[i]))
+        anchor_ids.append(int(node))
 
     count = Counter(n for w in ways for n in w["nodes"])
     gaps = _mapping_gaps(ways, nodes, count)

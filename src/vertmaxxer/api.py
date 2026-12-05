@@ -669,15 +669,18 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         osm = core.fetch_osm(anchors, budget / 2, True, include)
     if exclude:
         osm = dict(osm, elements=[el for el in osm["elements"] if not (el["type"] == "way" and el["id"] in exclude)])
-    # A start nearer a street than a trail starts on the street; the walk from it to the trails is a road walk.
-    street = (list(range(len(anchors))) if roads_only
+    # A start goes on the nearest street or trail with ``roads``, on a street with ``roads_only``. Where roads are
+    # capped (by distance or time), it starts on a street if one is nearer than any trail (a start in town); the
+    # walk from it to the trails is a road walk.
+    anywhere = list(range(len(anchors))) if roads and not roads_only else []
+    street = (list(range(len(anchors))) if roads_only else [] if anywhere
               else [k for k, p in enumerate(anchors) if _nearer_street(osm, p)])
     missing = include - {el["id"] for el in osm["elements"] if el["type"] == "way"}
     if missing:
         print(f"Warning: {len(missing)} included ways aren't in OpenStreetMap: {', '.join(map(str, sorted(missing)))}",
               file=sys.stderr)
     edges, anchor_ids = core.build_graph(osm, True, max_sac, anchors, extra_ids=heads, closed=closed, snap_roads=street,
-                                         include=include, marked_only=marked_only)
+                                         snap_any=anywhere, include=include, marked_only=marked_only)
     if primary_roads:
         edges = [dict(e, major=False) if e.get("highway") in ("primary", "primary_link") else e for e in edges]
     blocked = any(e.get("highway") in ("primary", "primary_link") and e.get("major") for e in edges)

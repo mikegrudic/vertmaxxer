@@ -1,6 +1,7 @@
 """find_route, spurify and the CLIs on hand-built OSM data with a fake elevation model (no network)."""
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -1514,3 +1515,18 @@ def test_start_snaps_to_the_nearest_point_of_a_way_not_its_nearest_node():
     assert core._haversine(*near(0), *at[ids[0]]) < 3
     block = [e["length"] for e in edges if e["names"][0] == "Elm Street"]
     assert sorted(block) == pytest.approx([96, 96], abs=1)
+
+
+def snapped_m(out):
+    return [int(m) for m in re.findall(r"snapped (\d+) m", out)]
+
+
+@pytest.mark.parametrize("kw", [dict(roads=True)])
+def test_start_on_a_street_by_a_park_stays_on_the_street(offline, capsys, kw):
+    """A footway's end is nearer than the street's nodes but not its line, and a bigger trail network lies 200 m
+    off. With roads allowed, the route starts on the street at the click."""
+    offline(street_by_a_park())
+    r = run(near(0), 1.5, "out-and-back", **kw)
+    out = capsys.readouterr().out
+    assert "(Elm Street)" in out and snapped_m(out)[0] <= 10
+    assert core._haversine(r.lat[0], r.lon[0], *near(0)) < 10

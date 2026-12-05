@@ -429,14 +429,15 @@ def _usable(tags, roads, max_sac, marked_only=False):
 
 
 def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, closed=frozenset(), snap_roads=(),
-                include=frozenset(), report=None, marked_only=False):
+                include=frozenset(), report=None, marked_only=False, snap_any=()):
     """Split usable ways at junctions (and at ``extra_ids``) and snap anchor points to the nearest point of a trail:
     a way's node within SPLIT_M of it, else a new node there (with a negative id), splitting the way.
 
     With ``connectors_m`` > 0 (and ``osm`` fetched with roads), road stretches of at most that length
     joining two trails are kept as connectors, e.g. to cross a road between adjacent trailheads.
     ``closed`` holds OSM node pairs (frozensets) of closed segments, which are dropped. Anchors whose
-    index is in ``snap_roads`` snap to a road instead (for starts on a street, e.g. a house).
+    index is in ``snap_roads`` snap to a road instead (for starts on a street, e.g. a house), and those in
+    ``snap_any`` to either (for searches with roads allowed).
     Ways in ``include`` are used whatever their tags. Only the first ``report`` anchors' snaps are printed.
 
     Returns (edges, anchor_ids), where each edge is a dict with node ids (OSM's, or an anchor's new node)
@@ -463,13 +464,15 @@ def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, cl
 
     anchor_ids = []
     for k, (lat, lon) in enumerate(anchors):
-        on_road = k in snap_roads
-        snap = [j for j, w in enumerate(ways) if len(w["nodes"]) > 1 and _is_road(w["tags"]["highway"]) == on_road
-                and not (on_road and _not_a_start(w["tags"]))]
+        kind = "any" if k in snap_any else "street" if k in snap_roads else "trail"
+        snap = [j for j, w in enumerate(ways) if len(w["nodes"]) > 1
+                and (kind == "any" or _is_road(w["tags"]["highway"]) == (kind == "street"))
+                and not (kind != "trail" and _not_a_start(w["tags"]))]
         if not snap:
-            raise VertmaxxerError(f"No {'streets' if on_road else 'trails'} near {lat:.5f}, {lon:.5f}")
-        # Snap to the nearest way of the biggest network within SNAP_M (STREET_SNAP_M for streets), so a stub path
-        # at a parking lot or campground (or a lane cut off by a highway) doesn't capture the start.
+            what = {"any": "trails or streets", "street": "streets", "trail": "trails"}[kind]
+            raise VertmaxxerError(f"No {what} near {lat:.5f}, {lon:.5f}")
+        # Snap to the nearest way of the biggest network within SNAP_M (STREET_SNAP_M but for trails), so a stub
+        # path at a parking lot or campground (or a lane cut off by a highway) doesn't capture the start.
         G = nx.Graph()
         for j in snap:
             nx.add_path(G, ways[j]["nodes"])
@@ -483,7 +486,7 @@ def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, cl
         d_seg, t_seg = _to_segments(lat, lon, a, b)
         d = np.minimum.reduceat(d_seg, first[:-1])  # per way
         net = np.array([comp_of[s[0]] for s in seqs])
-        near = np.flatnonzero(d <= (STREET_SNAP_M if on_road else SNAP_M))
+        near = np.flatnonzero(d <= (SNAP_M if kind == "trail" else STREET_SNAP_M))
         pool = near[size[net[near]] == size[net[near]].max()] if len(near) else np.arange(len(snap))
         i = int(pool[np.argmin(d[pool])])
         # The way's nearest point; it becomes a node, splitting the way, unless one of the way's nodes is close by.
@@ -500,7 +503,7 @@ def build_graph(osm, roads, max_sac, anchors, extra_ids=(), connectors_m=0.0, cl
         dist = float(_haversine(lat, lon, *nodes[node]))
         if report is None or k < report:
             where = f"OSM node {node}" if node > 0 else f"a point on OSM way {w['id']}"
-            size_of = "" if on_road else f", in a trail network of {size[net[i]]} nodes"
+            size_of = f", in a trail network of {size[net[i]]} nodes" if kind == "trail" else ""
             print(f"({lat}, {lon}) snapped {dist:.0f} m to {where} ({w['tags'].get('name', w['tags']['highway'])})"
                   f"{size_of}")
             if dist > SNAP_FAIL_M:

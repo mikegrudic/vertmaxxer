@@ -64,8 +64,7 @@ def test_gap_budget_prices_the_climb():
     assert loop(edges, steep + 1)[0] == {"AB", "BC", "CA"}
 
 
-@pytest.mark.parametrize("kw", [dict(), dict(time_h=1), dict(time_h=1, pace=9, gap=9), dict(distance_mi=5, time_h=1),
-                                dict(time_h=1, gap=9, minimize=True)])
+@pytest.mark.parametrize("kw", [dict(), dict(time_h=1), dict(time_h=1, pace=9, gap=9), dict(distance_mi=5, time_h=1)])
 def test_budget_arguments(kw):
     import vertmaxxer as vm
     with pytest.raises(ValueError):

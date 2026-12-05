@@ -263,7 +263,8 @@ def main(argv=None):
     p.add_argument("--closures", action="append", default=[], metavar="FILE",
                    help="JSON of closed OSM segments to avoid, besides the bundled ones; repeatable")
     p.add_argument("--minimize", action="store_true",
-                   help="find the route that climbs the least, covering at least 98%% of --distance")
+                   help="find the route that climbs the least, covering at least 98%% of --distance (or of the "
+                        "grade-adjusted distance, with --time and --gap)")
     p.add_argument("--min-loop", type=float, help="min length of each loop (miles, or km with --metric; default 1 mi)")
     p.add_argument("--repeat-min", type=float, metavar="DIST",
                    help="with --topology repeat, the shortest stretch to lap (miles, or km with --metric; default 0.1 mi)")

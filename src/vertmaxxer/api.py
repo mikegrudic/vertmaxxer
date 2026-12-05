@@ -596,8 +596,6 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
             raise OptionError("with a time, give one of pace or gap (minutes per mile)")
         if pace is not None:
             distance_mi = time_h * 60 / pace
-        elif minimize:
-            raise OptionError("minimize needs a distance, or a time with a pace")
         else:
             budget_flat = time_h * 60 / gap * MI_TO_M
             g = np.linspace(0, 50, 501)
@@ -751,18 +749,19 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     if access_edges:
         off = {n for k in access_edges[0] for n in (edges[k]["u"], edges[k]["v"])} - {starts[0]}
     hint, room = None, budget - (costs[0] if costs else 0.0)
+    floor = 0.98 * (budget_flat or budget) if minimize else 0.0  # in the budget's units, as cost is
     for _ in range(0 if ends else 8):
         hint = _seed(edges, starts[0], room, shape, min_loop_mi * MI_TO_M, min_loop_frac,
-                     None if any_roads else max_road_fraction, min_length=0.98 * budget if minimize else 0.0,
-                     minimize=minimize, avoid=off)
+                     None if any_roads else max_road_fraction, min_length=floor, minimize=minimize, avoid=off)
         if hint is None or budget_flat is None:
             break
         # The seed measures distance: at a grade-adjusted budget, shorten it until its grade-adjusted cost fits.
         cost = float(np.dot(hint, [e["cost"] for e in edges])) + (costs[0] if costs else 0.0)
         if cost <= budget_flat:
+            if cost < floor:  # under a grade-adjusted floor: minimize from a first solve instead
+                hint = None
             break
         hint, room = None, room * 0.97 * budget_flat / cost
-    floor = 0.98 * budget if minimize else 0.0
     common = dict(min_loop_frac=min_loop_frac, road_time_frac=road_time_frac,
                   max_road_frac=None if any_roads else max_road_fraction,
                   turn_penalty=turn_penalty_ft / core.M_TO_FT if shape["spurs"] != 0 else 0.0, start_cost=costs,
@@ -808,10 +807,12 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                                                              shape, min_loop_mi * MI_TO_M, min_loop_frac,
                                                              common["max_road_frac"], avoid=off), stop=stop, **common)
             found = m0, s0, t0
-            length = sum(e["length"] * c for e, c in zip(edges, m0)) + (costs[starts.index(s0)] if costs else 0.0)
+            length = (sum(e.get("cost", e["length"]) * c for e, c in zip(edges, m0))  # grade-adjusted at a GAP
+                      + (costs[starts.index(s0)] if costs else 0.0))
             if length < floor:
                 floor = length
-                print(f"Minimizing over routes of at least {core.show_d(length)}: the longest found quickly fell "
+                what = " grade-adjusted" if budget_flat else ""
+                print(f"Minimizing over routes of at least {core.show_d(length)}{what}: the longest found quickly fell "
                       "short of 98% of the distance")
             hint, time_limit_s = m0, max(time_limit_s - first, 10.0)
         except VertmaxxerError:

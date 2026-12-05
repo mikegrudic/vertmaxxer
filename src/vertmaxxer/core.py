@@ -1039,9 +1039,9 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     per start) are left out of the route when that start is used, e.g. the edges of that walk. Edges
     marked ``frozen`` can't be used; an edge with ``link`` = i is run exactly once when start i is used and never
     otherwise (e.g. a walk out via one trailhead and back via another). With ``minimize`` the route climbing the
-    least is found instead, at least ``min_length`` (m) long. With ``min_gain`` (m), the route with the least distance
-    (or cost) climbing at least that much; ``budget`` is then a cap, and turnarounds cost nothing (a side trip is
-    taken only if it's the cheapest climbing).
+    least is found instead, at least ``min_length`` (m) long, measured as the budget is (by cost, where given). With
+    ``min_gain`` (m), the route with the least distance (or cost) climbing at least that much; ``budget`` is then a
+    cap, and turnarounds cost nothing (a side trip is taken only if it's the cheapest climbing).
 
     ``info``, a dict if given, gets the route's ``gain``, ``score`` (gain less turnaround costs) and ``cost`` (m).
 
@@ -1278,7 +1278,7 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     if turn_penalty:
         objective = climb + (1 if minimize else -1) * round(20 * turn_penalty) * sum(leaves)
     if min_length:
-        md.Add(sum(L[e] * (a[e] + 2 * b[e]) for e in range(E)) + extra >= int(min_length))
+        md.Add(sum(C[e] * (a[e] + 2 * b[e]) for e in range(E)) + extra >= int(min_length))
     cost = sum(C[e] * (a[e] + 2 * b[e]) for e in range(E)) + extra
     what = "grade-adjusted" if any("cost" in e for e in edges) else "distance"
     if min_gain is not None:

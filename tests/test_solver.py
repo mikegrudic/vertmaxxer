@@ -168,6 +168,14 @@ def test_own_gap_table_keeps_its_first_two_columns_and_follows_strava_beyond_its
     assert np.allclose(core.gap_factor([-20, 0, 20]), core.gap_factor([-20, 0, 20], core.gap_table(core.GAP_TABLE)))
 
 
+def test_gap_factor_continues_in_a_straight_line_past_the_steepest_grades():
+    g, f = core.gap_table()
+    for end, inner, step in ((g[-1], g[-2], 10.0), (g[0], g[1], -10.0)):
+        slope = (core.gap_factor(end) - core.gap_factor(inner)) / (end - inner)
+        assert core.gap_factor(end + step) == pytest.approx(core.gap_factor(end) + slope * step)
+        assert core.gap_factor(end + step) > core.gap_factor(end)  # steeper still costs more, not the same
+
+
 @pytest.mark.parametrize("text", ["0 1\n", "-5\n0\n5\n", "-5 0.9\n5 0\n", "5 1.2\n5 1.3\n", "0 1\n5 nan\n", None])
 def test_unusable_gap_table_is_an_option_error(tmp_path, text):
     path = tmp_path / "gap.dat"

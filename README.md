@@ -141,7 +141,7 @@ To use your own model in place of Strava's, save it as `~/.config/vertmaxxer/gap
 `--gap-model`): a text table whose first two columns are grade in percent and the pace factor relative to flat
 (1.5 means half again as long per mile), with `#` comments. Each run that uses it says so; `--gap-model strava`
 goes back to Strava's. Steeper than your table reaches, the factor follows Strava's curve, scaled to meet your
-table at each end.
+table at each end; steeper than Strava's reaches (about 35%), it continues in a straight line.
 
 Roads and trails can have a table each: `road_gap_table.dat` and `trail_gap_table.dat` in the same folder (or
 `--gap-model ROAD_FILE TRAIL_FILE`). Streets cost by the road table and everything else (paths, tracks, steps) by

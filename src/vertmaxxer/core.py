@@ -198,9 +198,13 @@ def gap_note(paths):
 
 
 def gap_factor(grade_percent, table=None):
-    """Grade-adjusted-pace factor (time per meter relative to flat) from a gap_table; Strava's by default."""
+    """Grade-adjusted-pace factor (time per meter relative to flat) from a gap_table; Strava's by default. Past the
+    table's steepest grades the factor continues along its end segments."""
     g, f = table or gap_table()
-    return np.interp(grade_percent, g, f)
+    x = np.asarray(grade_percent, float)
+    out = np.interp(x, g, f)
+    out = np.where(x < g[0], f[0] + (f[1] - f[0]) / (g[1] - g[0]) * (x - g[0]), out)
+    return np.where(x > g[-1], f[-1] + (f[-1] - f[-2]) / (g[-1] - g[-2]) * (x - g[-1]), out)
 
 
 def surface_gap_factor(grade_percent, street, tables=None):

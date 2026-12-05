@@ -88,6 +88,8 @@ By default it plays by the same rules as the published survey:
 - **Starts and ends** snap to the nearest trail or street, with a warning past 200 m and an error past 1 km. With
   `--roads`, that's whichever is nearer; with `--roads-only`, a street. Otherwise a point starts on a street if
   it's no more than 5 m farther from the street than from any trail (measured to the line, not the nearest node).
+  A trail start goes on the trail network with the most nodes within 500 m, so a path stub at a parking lot doesn't
+  capture it; the output says when that passes over a nearer path.
 
 ### Useful options
 
@@ -241,4 +243,4 @@ solving, but not during downloads.
 | HTTP 504 from the USGS elevation service | Add `--dem terrarium` to use AWS terrain tiles instead |
 | `No route found within the 120 s time limit` | The search ran out of time before finding any route; give it a longer `--time-limit`. Big networks and the two-loop shapes need minutes |
 | `No feasible route found` | No route of that shape fits the distance. A loop may need a longer road walk between trailheads: raise `--max-road-fraction`. Otherwise try more miles or another shape |
-| A start snapped hundreds of meters away | The point isn't near a mapped trail. Move it onto the trail |
+| A start snapped hundreds of meters away | The point isn't near a mapped trail, or the nearest one isn't joined to the bigger network the start went to (the output names it). Move the point, or add `--roads` to start on the nearest trail or street |

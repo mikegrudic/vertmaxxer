@@ -1537,3 +1537,16 @@ def test_street_or_trail_start_by_distance_to_the_line():
     assert api._nearer_street(data, near(0))  # street 2 m (its nodes 96 m), footway 5 m
     assert api._nearer_street(data, near(3))  # street 5 m, footway 2 m: near enough to both to start on the street
     assert not api._nearer_street(data, near(15, 1))  # on the footway, 17 m from the street
+
+
+def test_trail_start_names_the_nearer_path_it_passed_over(offline, capsys):
+    """On the footway, off the street: a trail start, put on the park's network 185 m north (the most nodes within
+    reach), and the log says which nearer path it passed over."""
+    offline(street_by_a_park())
+    with pytest.raises(vm.VertmaxxerError, match="Stopped"):  # only the snap matters here
+        run(near(15, 1), 1.5, "out-and-back", stop=lambda: True)
+    out = capsys.readouterr().out
+    assert snapped_m(out) == [185] and "(Long Trail), in a trail network of 40 nodes" in out
+    assert "footway 1 m away, in a network of 4 nodes" in out
+    core.build_graph(street_by_a_park(), True, None, [near(-10)])  # 210 m from the park: a warning says why
+    assert "the most nodes within 500 m; footway 15 m away is in one with fewer" in capsys.readouterr().err

@@ -677,7 +677,7 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
     # A start goes on the nearest street or trail with ``roads``, on a street with ``roads_only``. Where roads are
     # capped (by distance or time), it starts on a street if one is nearer than any trail (a start in town); the
     # walk from it to the trails is a road walk.
-    anywhere = list(range(len(anchors))) if roads and not roads_only else []
+    anywhere = list(range(len(anchors))) if roads and not roads_only and road_time_frac is None else []
     street = (list(range(len(anchors))) if roads_only else [] if anywhere
               else [k for k, p in enumerate(anchors) if _nearer_street(osm, p)])
     missing = include - {el["id"] for el in osm["elements"] if el["type"] == "way"}
@@ -719,8 +719,12 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         edges = [e for e in edges if not (e["road"] and e.get("surface") in core.UNPAVED)]
     if roads_only:
         edges = core.road_network(edges, include)
-    if road_time_frac is not None:
-        edges = core.road_connectors(edges, road_time_frac * budget / min(core.ROAD_GAP_MIN, tables[0][1].min()))
+    if road_time_frac is not None:  # roads between trails, and the walk from a start in town (free, as above)
+        walk = set().union(*(_walk_to_trails(edges, anchor_ids[k], budget / 2) for k in street))
+        keep = walk | {id(e) for e in core.road_connectors(
+            edges, road_time_frac * budget / min(core.ROAD_GAP_MIN, tables[0][1].min()))}
+        edges = [dict(e, roadpt=np.zeros_like(e["roadpt"]), streetpt=e["roadpt"]) if id(e) in walk else e
+                 for e in edges if id(e) in keep]
     starts = anchor_ids[: len(starts_ll)]
     ends = list(heads) if end_trailheads else anchor_ids[len(starts_ll) :] or None
     # Routes that turn around mid-trail may run any edge partway; it's split at seg_max_m below.

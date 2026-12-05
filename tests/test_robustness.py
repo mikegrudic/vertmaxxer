@@ -1550,3 +1550,11 @@ def test_trail_start_names_the_nearer_path_it_passed_over(offline, capsys):
     assert "footway 1 m away, in a network of 4 nodes" in out
     core.build_graph(street_by_a_park(), True, None, [near(-10)])  # 210 m from the park: a warning says why
     assert "the most nodes within 500 m; footway 15 m away is in one with fewer" in capsys.readouterr().err
+
+
+def test_road_time_cap_keeps_the_walk_from_a_street_start(offline):
+    """With road time capped, a start on the street walks to the park's trails, as with a road distance cap."""
+    offline(street_by_a_park())
+    for start in (near(0), near(-2, -96)):  # mid-block, and at the block's end
+        r = run(start, 1.5, "out-and-back", road_time_frac=0.2)
+        assert core._haversine(r.lat[0], r.lon[0], *start) < 10 and r.distance_mi > 1

@@ -562,6 +562,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
 
     ``on_route(edges, m, gain_m, bound_m, elapsed_s, start, final=False)``, if given, is called with each better
     route the search finds (``m`` counts the runs of each of ``edges``), and the final one: e.g. a ``live.LiveMap``.
+    ``bound_m`` bounds the score, the gain less the turnaround costs, which a callback taking a ``score_m``
+    keyword is given too.
 
     ``stop``, a callable (e.g. a ``threading.Event``'s ``is_set``), ends the search early once it returns True: the
     best route found so far is returned (unproven, if cut short), or VertmaxxerError raised if there is none yet. It is

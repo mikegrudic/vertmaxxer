@@ -41,6 +41,7 @@ turnarounds can fall mid-trail.
 
 import functools
 import hashlib
+import inspect
 import io
 import json
 import heapq
@@ -1090,7 +1091,9 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
 
     With ``stall`` (s), the search stops early once it has a route and nothing better has turned up for that long.
     ``on_route(edges, m, gain_m, bound_m, elapsed_s, start, final=False)`` gets each better route instead of a
-    progress line, and the final one.
+    progress line, and the final one. ``bound_m`` bounds the objective, the score: the gain less the turnaround
+    costs (plus them, minimising). A callback that takes a ``score_m`` keyword also gets the score; with no
+    turnaround costs it is the gain.
 
     ``start_cost`` (m per start) is added to the distance when that start is used, e.g. the walk to it, with
     ``start_road`` (m) of road toward the road cap and ``start_gain`` (m) of climbing; ``start_avoid`` (edge indices
@@ -1376,6 +1379,12 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
     t0 = time.time()
 
     turn_units = round(20 * turn_penalty)
+    # The objective, gain less (minimising: plus) the turnaround costs, is what the bound bounds; a callback that
+    # takes ``score_m`` gets it with each route.
+    score_kw = _takes_keyword(on_route, "score_m")
+
+    def score_arg(value):
+        return {"score_m": value / 20} if score_kw else {}
 
     def gain_m(value, sol):
         """The route's gain from the objective, without the turnaround costs it includes."""
@@ -1406,7 +1415,8 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
                 if on_route:
                     on_route(edges, np.array([self.Value(a[e]) + 2 * self.Value(b[e]) for e in range(E)]), gain,
                              self.BestObjectiveBound() / 20, self.last - t0,
-                             starts[next(i for i in range(len(S)) if self.Value(s[i]))])
+                             starts[next(i for i in range(len(S)) if self.Value(s[i]))],
+                             **score_arg(self.ObjectiveValue()))
                 else:
                     score = f"score {show_z(self.ObjectiveValue() / 20)}, " if turn_units else ""
                     print(f"  {time.time() - t0:6.1f} s  gain {show_z(gain):>9s}  "
@@ -1449,7 +1459,7 @@ def solve(edges, starts, ends, budget, topology, min_loop, time_limit, workers, 
         return m, start, end, status == cp_model.OPTIMAL
     if on_route:
         on_route(edges, m, gain_m(solver.ObjectiveValue(), solver), solver.BestObjectiveBound() / 20,
-                 time.time() - t0, start, final=True)
+                 time.time() - t0, start, final=True, **score_arg(solver.ObjectiveValue()))
         if stalled.is_set():
             print(f"  no better route in {stall:.0f} s; stopped")
     score = (f"score {show_z(solver.ObjectiveValue() / 20)} (gain {'plus' if minimize else 'less'} the turnaround "
@@ -1482,6 +1492,18 @@ def _solve(solver, model, stop, callback=None):
 
 
 # ---------------------------------------------------------------- output
+
+def _takes_keyword(fn, name):
+    """Whether callable ``fn`` accepts keyword argument ``name`` (by name or through ``**kwargs``)."""
+    if fn is None:
+        return False
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == name and p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) or p.kind == p.VAR_KEYWORD
+               for p in params)
+
 
 def _improved(gain, best, minimize):
     """Whether a solution is worth a progress line: 0.5% better than the last one shown."""

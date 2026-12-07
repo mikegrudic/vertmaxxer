@@ -1160,6 +1160,17 @@ def test_find_route_reports_each_better_route(offline):
     assert calls and calls[-1][2] and all(n == k for n, k, _ in calls)
 
 
+def test_a_callback_taking_score_m_gets_the_score_the_bound_bounds(offline):
+    """An out-and-back's turnaround costs: the score is the gain less them, and the final bound is on the score."""
+    offline(osm([(1, PTS, PATH)]))
+    calls = []
+    run(PTS[0], 4, "out-and-back", on_route=lambda edges, m, gain, bound, t, start, final=False, score_m=None:
+        calls.append((gain, bound, score_m, final)))
+    gain, bound, score, final = calls[-1]
+    assert final and all(c[2] is not None for c in calls)
+    assert score < gain and bound >= score - 1e-9  # bound and score agree once proven; the gain is above both
+
+
 def test_live_option_needs_a_terminal(monkeypatch, capsys):
     from vertmaxxer import live
     got = {}

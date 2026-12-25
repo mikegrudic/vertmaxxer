@@ -359,19 +359,50 @@ def _loops_through(edges, node, lo, hi, avoid=(), tries=30, road_weight=1.0):
     return [ks for _, ks in sorted(found, key=lambda f: -f[0])]
 
 
+def _paths_to(edges, start, ends, lo, hi, avoid=(), tries=30, road_weight=1.0):
+    """Simple paths from ``start`` to any of ``ends``, ``lo`` to ``hi`` m long and clear of the nodes in ``avoid``,
+    as lists of indices into ``edges``: the shortest, and through each of up to ``tries`` waypoints, the shortest
+    path there and on to an end, the second leg clear of the first."""
+    G = _graph(edges, avoid, road_weight)
+    ends = [t for t in ends if t in G and t != start]
+    if start not in G or not ends:
+        return []
+    dist, path = nx.single_source_dijkstra(G, start, cutoff=hi, weight="w")
+    back = nx.multi_source_dijkstra_path_length(G, ends, cutoff=hi, weight="w")
+    via = sorted((n for n in dist if n in back and dist[n] + back[n] <= hi), key=lambda n: dist[n] + back[n])
+    found = []
+    for X in via[:: max(1, len(via) // tries)]:
+        p1 = path[X]
+        if any(t in p1[:-1] for t in ends):
+            continue
+        if X in ends:
+            p2 = [X]
+        else:
+            H = nx.restricted_view(G, p1[:-1], [])
+            try:
+                _, p2 = nx.multi_source_dijkstra(H, ends, target=X, cutoff=hi, weight="w")
+            except nx.NetworkXNoPath:
+                continue
+            p2 = p2[::-1]
+        ks = [G[u][v]["k"] for q in (p1, p2) for u, v in zip(q, q[1:])]
+        if lo <= sum(edges[k]["length"] for k in ks) <= hi:
+            found.append(ks)
+    return found
+
+
 def _seed(edges, start, budget, shape, min_loop, min_loop_frac, max_road_frac=None, stems=16, min_length=0.0,
-          minimize=False, avoid=frozenset()):
+          minimize=False, avoid=frozenset(), ends=None):
     """A quick route to start the solver from, as a count per edge: for a loop, a loop through the start; for a
     dumbbell, that and a second loop out along a bridge; for a lollipop, the climbiest (with ``minimize``, the
-    flattest) of a few loops at the ends of short stems; within ``max_road_frac`` of road, if given, at least
-    ``min_length`` long, and clear of the nodes in ``avoid``. None for other shapes, or if none fits.
-    Dense networks can otherwise take the solver minutes just to find a first route."""
+    flattest) of a few loops at the ends of short stems; to ``ends``, the climbiest of a few paths there; within
+    ``max_road_frac`` of road, if given, at least ``min_length`` long, and clear of the nodes in ``avoid``. None for
+    other shapes, or if none fits. Dense networks can otherwise take the solver minutes just to find a first route."""
     rw = 1.0 if max_road_frac is None else 5.0  # keep off roads where they're capped
     out_and_back = shape["loops"] in (0, None) and shape["spurs"] != 0 and shape["start"] in ("stem", None)
     figure8 = shape["loops"] == 2 and not shape["reuse"]
     dumbbell = shape["loops"] == 2 and shape["reuse"] and shape["start"] == "loop"
-    if not (out_and_back or figure8 or dumbbell) and (shape["loops"] != 1 or shape["spurs"] != 0
-                                          or shape["start"] not in ("loop", "stem")):
+    if not ends and not (out_and_back or figure8 or dumbbell) and (shape["loops"] != 1 or shape["spurs"] != 0
+                                                       or shape["start"] not in ("loop", "stem")):
         return None
 
     def counts_of(loop, stem=()):
@@ -389,6 +420,9 @@ def _seed(edges, start, budget, shape, min_loop, min_loop_frac, max_road_frac=No
         climb = lambda c: float(np.dot(c, [e["var"] for e in edges])) * (-1 if minimize else 1)
         return max(cands, key=climb, default=None)
 
+    if ends:  # point to point (traverse or any): a simple path suits either
+        return best(counts_of(ks) for ks in _paths_to(edges, start, ends, min_length, budget, avoid,
+                                                      tries=200 if minimize else 30, road_weight=rw))
     if out_and_back:  # also a valid start for "any": the climbiest shortest path there and back
         if minimize:
             return None
@@ -764,9 +798,10 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
         off = {n for k in access_edges[0] for n in (edges[k]["u"], edges[k]["v"])} - {starts[0]}
     hint, room = None, budget - (costs[0] if costs else 0.0)
     floor = 0.98 * (budget_flat or budget) if minimize else 0.0  # in the budget's units, as cost is
-    for _ in range(0 if ends else 8):
+    for _ in range(8):
         hint = _seed(edges, starts[0], room, shape, min_loop_mi * MI_TO_M, min_loop_frac,
-                     None if any_roads else max_road_fraction, min_length=floor, minimize=minimize, avoid=off)
+                     None if any_roads else max_road_fraction, min_length=floor, minimize=minimize, avoid=off,
+                     ends=ends)
         if hint is None or budget_flat is None:
             break
         # The seed measures distance: at a grade-adjusted budget, shorten it until its grade-adjusted cost fits.
@@ -787,9 +822,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
             with contextlib.redirect_stdout(io.StringIO()):
                 m0, s0, t0, proven0 = core.solve(
                     edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers, False, info=info,
-                    hint=None if ends else _seed(edges, starts[0], 0.7 * budget_m - (costs[0] if costs else 0.0), shape,
-                                                 min_loop_mi * MI_TO_M, min_loop_frac, common["max_road_frac"],
-                                                 avoid=off),
+                    hint=_seed(edges, starts[0], 0.7 * budget_m - (costs[0] if costs else 0.0), shape,
+                               min_loop_mi * MI_TO_M, min_loop_frac, common["max_road_frac"], avoid=off, ends=ends),
                     stop=stop, **common)
         except VertmaxxerError:
             pass
@@ -819,7 +853,8 @@ def find_route(start, distance_mi=None, topology="lollipop", *, time_h=None, pac
                 m0, s0, t0, _ = core.solve(edges, starts, ends, budget_m, shape, min_loop_mi * MI_TO_M, first, workers,
                                            False, hint=_seed(edges, starts[0], budget - (costs[0] if costs else 0.0),
                                                              shape, min_loop_mi * MI_TO_M, min_loop_frac,
-                                                             common["max_road_frac"], avoid=off), stop=stop, **common)
+                                                             common["max_road_frac"], avoid=off, ends=ends),
+                                           stop=stop, **common)
             found = m0, s0, t0
             length = (sum(e.get("cost", e["length"]) * c for e, c in zip(edges, m0))  # grade-adjusted at a GAP
                       + (costs[starts.index(s0)] if costs else 0.0))

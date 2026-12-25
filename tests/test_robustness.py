@@ -1003,6 +1003,30 @@ def test_driveways_are_off_limits(offline):
     assert not any("service" in n for n, _ in r.legs)
 
 
+def test_point_to_point_seed_is_the_climbiest_path_to_the_end_that_fits():
+    e = lambda u, v, L, var: dict(u=u, v=v, length=L, var=var, road_len=0.0)
+    # S to E directly (1 km), by A (2 km), or by B and C (3 km, the climbiest).
+    edges = [e("S", "E", 1000, 10), e("S", "A", 1000, 60), e("A", "E", 1000, 60),
+             e("S", "B", 1000, 100), e("B", "C", 1000, 100), e("C", "E", 1000, 100)]
+    seed = lambda budget, shape="traverse", **k: api._seed(edges, "S", budget, core.TOPOLOGIES[shape], 1609, 0.25,
+                                                           ends=["E"], **k)
+    for shape in ("traverse", "any"):
+        assert list(seed(1500, shape)) == [1, 0, 0, 0, 0, 0]
+        assert list(seed(2500, shape)) == [0, 1, 1, 0, 0, 0]
+        assert list(seed(5000, shape)) == [0, 0, 0, 1, 1, 1]
+    assert seed(900) is None
+    assert list(seed(5000, minimize=True, min_length=1500)) == [0, 1, 1, 0, 0, 0]
+
+
+def test_point_to_point_search_is_seeded(offline, monkeypatch):
+    """A search to an end starts from a route: without one, the solver can spend its whole time limit on a network
+    of a few thousand edges without finding any."""
+    offline(main_street_and_block())
+    got = capture_solve(monkeypatch)
+    run((44.0, -72.0), 3, "traverse", roads_only=True, end=(44.0 + 2000 / M_PER_DEG, -72.0 + BLOCK_E))
+    assert got[-1].get("hint") is not None
+
+
 def test_figure8_seed_is_two_loops_meeting_at_the_start():
     e = lambda u, v, L, var: dict(u=u, v=v, length=L, var=var, road_len=0)
     edges = [e("S", "A", 1000, 50), e("A", "B", 1000, 50), e("B", "S", 1000, 50),   # loop 1

@@ -1,0 +1,14 @@
+{
+ "source": "user ruling, December 2026: fenced off",
+ "description": "The crossing from the Cold Spring station lot to Constitution Island: the bridge over the tracks (OSM way 178538679) and the service road beside the railroad (way 444217520) from the bridge south to the island's first path junction at 41.41042, -73.95294; the island's own paths stay open. As OSM node pairs",
+ "closed_segments": [
+  [
+   4399903264,
+   1888657975
+  ],
+  [
+   1888657975,
+   1888657977
+  ]
+ ]
+}

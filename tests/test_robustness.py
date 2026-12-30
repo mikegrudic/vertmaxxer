@@ -1467,6 +1467,15 @@ def test_disused_undercliff_branch_is_closed():
     assert branch[0][0] == 1541706166 and branch[-1][1] == 1541706312  # its junctions with the Undercliff Trail
 
 
+def test_constitution_island_rail_crossing_is_closed():
+    """The fenced crossing from the Cold Spring station lot to Constitution Island is closed: the bridge over the
+    tracks and the road beside them down to the island's first path junction."""
+    closed = core.load_closures(sorted(core.CLOSURES_DIR.glob("*.json")))
+    crossing = json.load(open(core.CLOSURES_DIR / "constitution_island_rail_crossing_2026-12.json"))["closed_segments"]
+    assert len(crossing) == 2 and all(frozenset(s) in closed for s in crossing)
+    assert crossing[0][0] == 4399903264 and crossing[-1][1] == 1888657977  # island path junction, station lot
+
+
 def test_own_gap_table_is_used_and_named_unless_strava_is_asked_for(offline, monkeypatch, tmp_path, capsys):
     offline(osm([(1, PTS, PATH)]))
     go = lambda **k: run((44.0, -72.0), None, "out-and-back", time_h=1.0, gap=10.0, **k)
